@@ -678,14 +678,25 @@ async function pageAccount() {
 /* ============================================================
    Общие куски
    ============================================================ */
+const ICO = {
+  pin: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>',
+  cal: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>',
+  users: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.6a3.5 3.5 0 0 1 0 6.8M21.5 20c0-2.8-1.6-4.8-4-5.6"/></svg>',
+};
+// картинка турнира: афиша целиком по центру, по бокам — её же размытое продолжение
+const tMedia = (t, cls = 'tc-media') => `<div class="${cls}">${t.photo
+  ? `<img class="bg" src="${esc(t.photo)}" alt="" aria-hidden="true" loading="lazy"><img class="fg" src="${esc(t.photo)}" alt="${esc(t.name)}" loading="lazy">`
+  : `<div class="tc-empty"><svg class="mark"><use href="#jj"/></svg></div>`}</div>`;
 function tCard(t) {
   const s = tStats(t);
-  return `<a class="card tcard${t.photo ? ' has-ph' : ''}" href="#/t/${t.id}">
-    ${t.photo ? `<div class="tcard-ph"><img src="${esc(t.photo)}" alt="" loading="lazy"></div>` : ''}
-    <div class="row" style="justify-content:space-between"><span class="badge ${t.status}">${STATUS[t.status]}</span><span class="muted">${fmtDate(t.date)}</span></div>
-    <h3>${esc(t.name)}</h3>
-    <div class="muted">${esc(t.city)}${t.place ? ' · ' + esc(t.place) : ''}</div>
-    <div class="muted" style="font-size:14px">${s.ath} ${plural(s.ath, 'участник', 'участника', 'участников')} · ${s.clubs} ${plural(s.clubs, 'клуб', 'клуба', 'клубов')}${s.fights ? ` · ${s.fights} ${plural(s.fights, 'бой', 'боя', 'боёв')}` : ''}</div>
+  return `<a class="tcard" href="#/t/${t.id}">
+    <div class="tc-top">${tMedia(t)}<span class="badge ${t.status}">${STATUS[t.status]}</span></div>
+    <div class="tc-body">
+      <h3 title="${esc(t.name)}">${esc(t.name)}</h3>
+      <div class="tc-meta">${ICO.pin}<span>${esc(t.city)}${t.place ? ', ' + esc(t.place) : ''}</span></div>
+      <div class="tc-meta">${ICO.cal}<b>${fmtDate(t.date)}</b></div>
+      ${s.ath ? `<div class="tc-meta">${ICO.users}<span>${s.ath} ${plural(s.ath, 'участник', 'участника', 'участников')} · ${s.clubs} ${plural(s.clubs, 'клуб', 'клуба', 'клубов')}</span></div>` : ''}
+    </div>
   </a>`;
 }
 const byDate = (x, y) => (x.date < y.date ? -1 : 1);
@@ -728,7 +739,7 @@ function pageHome() {
   </div></section>
   <div class="wrap"><div id="hero-sb">${liveSt ? `<p class="eyebrow">Сейчас на татами</p>${sbCard(liveSt)}` : ''}</div></div>
   <section><div class="wrap">
-    <h2>Ближайшие турниры</h2>
+    <h2 class="h-cnt">Предстоящие турниры${up.length ? `<span class="cnt">${up.length}</span>` : ''}</h2>
     ${up.length ? `<div class="grid">${up.map(tCard).join('')}</div>` : '<p class="muted">Пока нет объявленных турниров.</p>'}
     ${past.length ? `<h3 class="sub">Прошедшие</h3><div class="grid">${past.map(tCard).join('')}</div>` : ''}
   </div></section>
@@ -786,7 +797,7 @@ function pageT(t, tab) {
 }
 function tabInfo(t, el) {
   const s = tStats(t);
-  el.innerHTML = `${t.photo ? `<div class="t-cover"><img src="${esc(t.photo)}" alt="${esc(t.name)}"></div>` : ''}<div class="stats" style="margin-bottom:24px">
+  el.innerHTML = `${t.photo ? tMedia(t, 't-cover') : ''}<div class="stats" style="margin-bottom:24px">
     <div class="stat"><b>${s.ath}</b><span>Участники</span></div><div class="stat"><b>${s.clubs}</b><span>Клубы</span></div>
     <div class="stat"><b>${s.cats}</b><span>Категории</span></div><div class="stat"><b>${s.fights}</b><span>Проведено боёв</span></div></div>
   <div class="fgrid">

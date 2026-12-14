@@ -281,14 +281,29 @@ body.tablo #saving{display:none}
 .ftr-links a:hover{color:#fff}
 .feat .num{background:var(--ink);color:#fff;border:0;font-weight:600}
 
-/* фото турнира */
-.tcard.has-ph{padding-top:0;overflow:hidden}
-.tcard-ph{margin:0 -20px 14px;aspect-ratio:16/9;background:var(--bg2);overflow:hidden}
-.tcard-ph img{width:100%;height:100%;object-fit:cover;transition:transform .3s}
-.tcard:hover .tcard-ph img{transform:scale(1.03)}
-.t-cover{border-radius:16px;overflow:hidden;margin-bottom:24px;background:var(--ink);max-height:460px;display:flex;align-items:center;justify-content:center}
-.t-cover img{width:100%;max-height:460px;object-fit:contain}
-.photo-edit{border-radius:12px;overflow:hidden;background:var(--bg2);max-width:520px;aspect-ratio:16/9;display:flex;align-items:center;justify-content:center}
+/* фото турнира и карточки */
+.grid{grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:20px}
+.tcard{display:flex;flex-direction:column;background:#fff;border:1px solid var(--line);border-radius:18px;overflow:hidden;padding:0;gap:0;transition:transform .2s,box-shadow .2s,border-color .2s}
+.tcard:hover{transform:translateY(-3px);box-shadow:0 16px 36px -18px rgba(0,0,0,.35);border-color:var(--line2)}
+.tc-top{position:relative}
+.tc-top .badge{position:absolute;top:12px;left:12px;background:rgba(255,255,255,.94);box-shadow:0 2px 8px rgba(0,0,0,.15);backdrop-filter:blur(4px)}
+.tc-top .badge.reg{color:var(--green)}.tc-top .badge.live{color:var(--red)}
+.tc-media,.t-cover{position:relative;overflow:hidden;background:var(--ink);display:flex;align-items:center;justify-content:center}
+.tc-media{aspect-ratio:4/3}
+.tc-media .bg,.t-cover .bg{position:absolute;inset:-24px;width:calc(100% + 48px);height:calc(100% + 48px);object-fit:cover;filter:blur(22px) brightness(.85) saturate(1.1)}
+.tc-media .fg,.t-cover .fg{position:relative;max-width:100%;max-height:100%;height:100%;width:auto;object-fit:contain;transition:transform .3s}
+.tcard:hover .tc-media .fg{transform:scale(1.03)}
+.tc-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(70% 80% at 70% 30%,rgba(200,32,43,.22),transparent 70%),var(--ink);--jj-b:#fff}
+.tc-empty .mark{width:64px;height:64px;opacity:.9}
+.tc-body{padding:18px 20px 20px;display:flex;flex-direction:column;gap:8px}
+.tc-body h3{font-size:19px;font-weight:700;line-height:1.3;margin:0 0 4px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:2.6em}
+.tc-meta{display:flex;align-items:center;gap:8px;color:var(--mut);font-size:15px;min-width:0}
+.tc-meta svg{flex:none;opacity:.8}
+.tc-meta span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tc-meta b{color:var(--txt);font-weight:600;letter-spacing:.02em}
+.h-cnt{display:flex;align-items:center;gap:12px}
+.h-cnt .cnt{display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:30px;padding:0 9px;border-radius:999px;background:var(--bg2);font-size:15px;font-weight:600;color:var(--mut)}
+.t-cover{border-radius:18px;margin-bottom:24px;height:min(60vw,440px)}.photo-edit{border-radius:12px;overflow:hidden;background:var(--bg2);max-width:520px;aspect-ratio:16/9;display:flex;align-items:center;justify-content:center}
 .photo-edit img{width:100%;height:100%;object-fit:cover}
 .photo-empty{color:var(--mut);font-size:14px}
 label.dis{opacity:.5;pointer-events:none}
