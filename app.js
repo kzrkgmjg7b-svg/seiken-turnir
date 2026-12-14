@@ -30,6 +30,48 @@ function normDate(s) {
   m = s.match(/^\d{4}-\d{2}-\d{2}/); return m ? m[0] : '';
 }
 function fmtDate(s) { if (!s) return ''; const [y, m, d] = s.split('-'); return `${d}.${m}.${y}`; }
+// дата рождения: «15.03.2015», «15032015» или просто год «2015»
+function parseBirth(s) {
+  s = String(s || '').trim(); if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const d = s.replace(/\D/g, '');
+  if (d.length === 4 && /^(19|20)/.test(d)) return `${d}-01-01`;
+  const m = s.match(/^(\d{1,2})\D+(\d{1,2})\D+(\d{4})$/) || (d.length === 8 && [0, d.slice(0, 2), d.slice(2, 4), d.slice(4)]);
+  if (!m || +m[1] < 1 || +m[1] > 31 || +m[2] < 1 || +m[2] > 12 || !/^(19|20)/.test(m[3])) return '';
+  return `${m[3]}-${String(m[2]).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`;
+}
+function maskBirth(inp, e) {
+  if (e && /^delete/.test(e.inputType || '')) return;
+  const d = inp.value.replace(/\D/g, '').slice(0, 8);
+  if (d.length === 4 && /^(19|20)/.test(d) && +d.slice(2) > 12) { inp.value = d; return; }
+  inp.value = d.length > 4 ? `${d.slice(0, 2)}.${d.slice(2, 4)}.${d.slice(4)}` : d.length > 2 ? `${d.slice(0, 2)}.${d.slice(2)}` : d;
+}
+function birthBlur(inp) { const d = inp.value.replace(/\D/g, ''); if (d.length === 4 && /^(19|20)/.test(d)) inp.value = d; }
+// телефон: всегда +7 (XXX) XXX-XX-XX
+function fmtPhone(v) {
+  let d = String(v || '').replace(/\D/g, ''); if (!d) return '';
+  if (d.length > 11 && d[0] === '7' && /[78]/.test(d[1])) d = d.slice(1); // вставили «8 777…» после готового «+7 (»
+  if (d[0] === '8') d = '7' + d.slice(1); if (d[0] !== '7') d = '7' + d;
+  const r = d.slice(1, 11);
+  return '+7' + (r ? ' (' + r.slice(0, 3) : '') + (r.length > 3 ? ') ' + r.slice(3, 6) : '') + (r.length > 6 ? '-' + r.slice(6, 8) : '') + (r.length > 8 ? '-' + r.slice(8, 10) : '');
+}
+function bindPhone(inp, required) {
+  if (!inp) return;
+  Object.assign(inp, { type: 'tel', inputMode: 'tel', autocomplete: 'tel', placeholder: '+7 (7__) ___-__-__' });
+  if (inp.value) inp.value = fmtPhone(inp.value);
+  const check = () => { const n = inp.value.replace(/\D/g, '').length; inp.setCustomValidity((required || n > 1) && n !== 11 ? 'Введите номер полностью: +7 и ещё 10 цифр' : ''); };
+  inp.addEventListener('focus', () => { if (!inp.value) inp.value = '+7 ('; });
+  inp.addEventListener('blur', () => { if (inp.value.replace(/\D/g, '').length <= 1) inp.value = ''; check(); });
+  inp.addEventListener('input', e => { if (!/^delete/.test(e.inputType || '') || inp.value.replace(/\D/g, '').length) inp.value = fmtPhone(inp.value) || ''; check(); });
+  check();
+}
+// пол по фамилии (если явно видно): -ова/-ева/-ина/-ая → Ж, -ов/-ев/-ин/-ский → М
+function guessGender(name) {
+  const w = String(name || '').trim().split(/\s+/)[0].toLowerCase();
+  if (w.length < 4) return '';
+  if (/(ова|ева|ёва|ина|ына|ская|цкая|ая)$/.test(w)) return 'F';
+  if (/(ов|ев|ёв|ин|ын|ский|цкий|ий)$/.test(w)) return 'M';
+  return '';
+}
 function ageAt(birth, date) {
   const b = new Date(birth), d = date ? new Date(date) : new Date();
   if (!birth || isNaN(b)) return null;
@@ -616,14 +658,15 @@ function pageSignup() {
   app.innerHTML = `<section class="wrap" style="max-width:560px"><span class="eyebrow">Для тренеров</span><h2>Регистрация</h2>
   <p class="muted">После регистрации вы сможете подавать заявки своих спортсменов на турниры.</p>
   <form id="sf" class="box"><div style="display:grid;gap:14px">
-    <div><label>Ф.И.О. тренера *</label><input name="full_name" required></div>
-    <div><label>Клуб / команда *</label><input name="club" required></div>
-    <div><label>Телефон *</label><input name="phone" required placeholder="+7 7__ ___ __ __"></div>
+    <div><label>Ф.И.О. тренера *</label><input name="full_name" required autocomplete="name" autocapitalize="words" enterkeyhint="next"></div>
+    <div><label>Клуб / команда *</label><input name="club" required autocomplete="organization" enterkeyhint="next"></div>
+    <div><label>Телефон *</label><input name="phone" required></div>
     <div><label>E-mail *</label><input name="email" type="email" required autocomplete="email"></div>
     <div><label>Пароль * (минимум 6 символов)</label><input name="password" type="password" minlength="6" required autocomplete="new-password"></div>
     <details><summary class="muted" style="cursor:pointer">У меня есть ключ организатора</summary><div style="margin-top:10px"><input name="key" placeholder="ORG-XXXX-XXXX-XXXX-XXXX"></div></details>
     <div id="msg"></div><button class="btn btn-red">Зарегистрироваться</button></div></form>
   <p class="muted">Уже есть аккаунт? <a class="red" href="#/login">Войти</a></p></section>`;
+  bindPhone($('#sf').phone, true);
   $('#sf').onsubmit = async e => {
     e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)), b = e.target.querySelector('button');
     Object.keys(f).forEach(k => f[k] = String(f[k]).trim()); f.password = e.target.password.value;
@@ -659,6 +702,7 @@ async function pageAccount() {
   </div>
   <div class="box"><h3>Мои заявки</h3><div id="mine" class="muted">Загрузка…</div></div></section>`;
   $('#out').onclick = async () => { await API.signOut(); ME = null; location.hash = '#/'; };
+  bindPhone($('#pf').phone, false);
   $('#pf').onsubmit = async e => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); await safe(API.saveProfile(f)); Object.assign(ME.profile, f); renderNav(); $('#pmsg').textContent = 'Сохранено ✓'; };
   if ($('#kf')) $('#kf').onsubmit = async e => {
     e.preventDefault(); const k = new FormData(e.target).get('key');
@@ -814,7 +858,7 @@ function pageT(t, tab) {
   Live.poll(t.id).then(ch => ch && upNews());
   if (MODE === 'supa' && !['live'].includes(tab)) timers.push(setInterval(() => Live.poll(t.id).then(ch => ch && upNews()), 30000));
   if (MODE === 'supa' && ['people', 'brackets', 'results'].includes(tab)) timers.push(setInterval(async () => {
-    const nt = await Store.refreshT(t.id).catch(() => null); if (nt && $('#tab') === el) fn(nt, el);
+    if (el.contains(document.activeElement) && document.activeElement.matches('input,select')) return; const nt = await Store.refreshT(t.id).catch(() => null); if (nt && $('#tab') === el) fn(nt, el);
   }, 20000));
 }
 function tabInfo(t, el) {
@@ -865,8 +909,8 @@ async function tabReg(t, el) {
       <label class="btn btn-sm btn-red" style="margin:0">↑ Загрузить заполненный Excel<input type="file" id="xlFile" accept=".xlsx,.xls,.csv" hidden></label></div>
       <div id="xlmsg"></div>
     </div>
-    <div class="box"><h3>Спортсмены</h3>
-      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>Ф.И.О.</th><th>Дата рождения</th><th>Пол</th><th>Вес, кг</th><th>Кю</th><th>Категория</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+    <div class="box"><h3>Спортсмены</h3><p class="muted reg-tip">Категория подбирается сама, как только введены дата рождения (можно только год), пол и вес.</p>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>Ф.И.О.</th><th>Дата рождения</th><th>Пол</th><th>Вес, кг</th><th>Кю</th><th>Категория</th><th></th></tr></thead><tbody id="rows" class="regrows"></tbody></table></div>
       <div class="row" style="margin-top:12px"><button type="button" class="btn btn-sm" id="add">+ Спортсмен</button>
       <button type="button" class="btn btn-sm btn-ghost" id="pasteT">Вставить список из Excel</button></div>
       <div id="pasteBox" hidden style="margin-top:12px"><label>Скопируйте строки из Excel в таком порядке столбцов: Ф.И.О. · Дата рождения · Пол (м/ж) · Вес · Кю</label>
@@ -877,24 +921,47 @@ async function tabReg(t, el) {
     <button class="btn btn-red" type="submit">Отправить заявку</button>
   </form>`;
   const rows = $('#rows');
-  const rowHTML = (a = {}) => `<tr><td class="i"></td>
-    <td><input data-f="name" value="${esc(a.name)}" placeholder="Фамилия Имя" style="min-width:180px"></td>
-    <td><input data-f="birth" type="date" value="${esc(a.birth)}"></td>
-    <td><select data-f="gender"><option value="">—</option><option value="M" ${a.gender === 'M' ? 'selected' : ''}>М</option><option value="F" ${a.gender === 'F' ? 'selected' : ''}>Ж</option></select></td>
-    <td><input data-f="weight" class="n" type="number" step="0.1" min="10" value="${esc(a.weight)}"></td>
-    <td><input data-f="kyu" class="n" value="${esc(a.kyu)}" placeholder="10"></td>
-    <td class="cc"></td><td><button type="button" class="x" title="Убрать">×</button></td></tr>`;
-  const readRow = tr => Object.fromEntries($$('[data-f]', tr).map(i => [i.dataset.f, i.value.trim()]));
+  const rowHTML = (a = {}) => `<tr ${a.gender ? 'data-gset="1"' : ''}><td class="i"></td>
+    <td class="c-name" data-l="Ф.И.О."><input data-f="name" value="${esc(a.name)}" placeholder="Фамилия Имя" autocomplete="off" autocapitalize="words" enterkeyhint="next"></td>
+    <td class="c-birth" data-l="Дата рождения"><input data-f="birth" value="${esc(fmtDate(a.birth))}" inputmode="numeric" maxlength="10" placeholder="ДД.ММ.ГГГГ" autocomplete="off" enterkeyhint="next"></td>
+    <td class="c-g" data-l="Пол"><input type="hidden" data-f="gender" value="${a.gender || ''}"><div class="gsw"><button type="button" data-g="M" class="${a.gender === 'M' ? 'on' : ''}">М</button><button type="button" data-g="F" class="${a.gender === 'F' ? 'on' : ''}">Ж</button></div></td>
+    <td class="c-w" data-l="Вес, кг"><input data-f="weight" class="n" value="${esc(a.weight)}" inputmode="decimal" placeholder="0.0" autocomplete="off" enterkeyhint="next"></td>
+    <td class="c-k" data-l="Кю"><input data-f="kyu" class="n" value="${esc(a.kyu)}" inputmode="numeric" placeholder="10" autocomplete="off" enterkeyhint="done"></td>
+    <td class="cc"></td><td class="c-x"><button type="button" class="x" title="Убрать">×</button></td></tr>`;
+  const readRow = tr => { const a = Object.fromEntries($$('[data-f]', tr).map(i => [i.dataset.f, i.value.trim()])); a.birth = parseBirth(a.birth); a.weight = a.weight.replace(',', '.').replace(/[^\d.]/g, ''); return a; };
   const refresh = () => $$('tr', rows).forEach((tr, i) => {
     tr.querySelector('.i').textContent = i + 1;
-    const a = readRow(tr); const c = a.name && catById(t, findCat(t, a));
-    tr.querySelector('.cc').innerHTML = !a.birth || !a.weight || !a.gender ? '' : c ? `<span class="cat-pill">${esc(catName(c))}</span>` : `<span class="cat-pill none">нет категории</span>`;
+    const a = readRow(tr), cc = tr.querySelector('.cc');
+    const need = [!a.birth && 'дату рождения', !a.gender && 'пол', !(parseFloat(a.weight) > 0) && 'вес'].filter(Boolean);
+    const c = !need.length && catById(t, findCat(t, a)), age = a.birth ? ageOf(t, a) : null;
+    cc.innerHTML = !a.name && need.length === 3 ? '' : need.length ? `<span class="cat-hint">Укажите ${need.join(', ')}</span>`
+      : c ? `<span class="cat-pill ok">✓ ${esc(catName(c))}</span>` : `<span class="cat-pill none">Нет категории (${age} ${plural(age, 'год', 'года', 'лет')}, ${a.weight} кг)</span>`;
   });
   const add = a => { rows.insertAdjacentHTML('beforeend', rowHTML(a)); refresh(); };
   for (let i = 0; i < 3; i++) add();
-  $('#add').onclick = () => add();
-  rows.oninput = rows.onchange = refresh;
-  rows.onclick = e => { if (e.target.classList.contains('x')) { e.target.closest('tr').remove(); refresh(); } };
+  $('#add').onclick = () => { add(); $$('tr', rows).at(-1).querySelector('[data-f=name]').focus(); };
+  const setG = (tr, g) => { tr.querySelector('[data-f=gender]').value = g; $$('.gsw button', tr).forEach(b => b.classList.toggle('on', b.dataset.g === g)); };
+  rows.oninput = e => {
+    const i = e.target, tr = i.closest('tr'), f = i.dataset.f;
+    if (f === 'birth') { maskBirth(i, e); if (i.value.length === 10 && parseBirth(i.value)) (tr.querySelector('[data-f=gender]').value ? tr.querySelector('[data-f=weight]') : null)?.focus(); }
+    if (f === 'weight') i.value = i.value.replace(',', '.').replace(/[^\d.]/g, '');
+    if (f === 'name' && !tr.dataset.gset) { const g = guessGender(i.value); setG(tr, g); }
+    refresh();
+  };
+  rows.addEventListener('focusout', e => { if (e.target.dataset.f === 'birth') { birthBlur(e.target); refresh(); } });
+  rows.onkeydown = e => {
+    if (e.key !== 'Enter' || e.target.tagName !== 'INPUT') return;
+    e.preventDefault();
+    const tr = e.target.closest('tr'), order = ['name', 'birth', 'weight', 'kyu'], k = order.indexOf(e.target.dataset.f);
+    if (k < order.length - 1) tr.querySelector(`[data-f=${order[k + 1]}]`).focus();
+    else { const nx = tr.nextElementSibling; if (nx) nx.querySelector('[data-f=name]').focus(); else $('#add').click(); }
+  };
+  rows.onclick = e => {
+    const tr = e.target.closest('tr'); if (!tr) return;
+    if (e.target.classList.contains('x')) { tr.remove(); refresh(); return; }
+    const gb = e.target.closest('.gsw button');
+    if (gb) { setG(tr, gb.dataset.g); tr.dataset.gset = 1; refresh(); const w = tr.querySelector('[data-f=weight]'); if (!w.value && tr.querySelector('[data-f=birth]').value) w.focus(); }
+  };
   $('#xlTpl').onclick = async e => {
     const b = e.currentTarget; b.disabled = true;
     try { await downloadTemplate(t); } catch (err) { $('#xlmsg').innerHTML = `<div class="note" style="margin-top:12px">${esc(err.message)}</div>`; }
@@ -922,7 +989,7 @@ async function tabReg(t, el) {
   $('#pasteGo').onclick = () => {
     const lines = $('#paste').value.split(/\r?\n/).map(l => l.split('\t').map(s => s.trim())).filter(l => l[0]);
     $$('tr', rows).forEach(tr => { if (!readRow(tr).name) tr.remove(); });
-    lines.forEach(([name, birth, g, w, kyu]) => add({ name, birth: normDate(birth), gender: normGender(g), weight: String(w || '').replace(',', '.'), kyu }));
+    lines.forEach(([name, birth, g, w, kyu]) => add({ name, birth: parseBirth(birth) || normDate(birth), gender: normGender(g), weight: String(w || '').replace(',', '.'), kyu }));
     $('#paste').value = ''; $('#pasteBox').hidden = true;
   };
   $('#regf').onsubmit = async e => {
@@ -992,6 +1059,7 @@ function tabPeople(t, el) {
     $('#pgroups').innerHTML = `<button class="pg ${S.sel ? '' : 'on'}" data-g=""><span>${S.by === 'club' ? 'Все клубы' : 'Все тренеры'}</span><b>${all.length}</b></button>`
       + list.map(([n, c]) => `<button class="pg ${S.sel === n ? 'on' : ''}" data-g="${esc(n)}" title="${esc(n)}">${S.by === 'club' ? `<i class="dot" style="background:${avaColor(n)}"></i>` : ''}<span>${esc(n)}</span><b>${c}</b></button>`).join('');
     $$('#pgroups .pg').forEach(b => b.onclick = () => { S.sel = b.dataset.g; drawGroups(); drawRows(); });
+    const g0 = $('#pgroups'), on = $('#pgroups .pg.on'); if (on && g0.scrollWidth > g0.clientWidth) g0.scrollLeft = on.offsetLeft - 12;
   };
   const drawRows = () => {
     const q = S.q.trim().toLowerCase();
