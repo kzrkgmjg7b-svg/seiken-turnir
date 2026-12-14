@@ -476,9 +476,9 @@ const Live = {
   },
   async poll(tid) {
     if (MODE !== 'supa') return false;
-    const before = JSON.stringify(mats(Store.t(tid) || { mats: 4 }).map(m => this.get(tid, m)));
+    const keys = [...mats(Store.t(tid) || { mats: 4 }), 'NEWS'], before = JSON.stringify(keys.map(m => this.get(tid, m)));
     try { const m = await API.getLive(tid); for (const [mat, v] of Object.entries(m)) this.cache[tid + ':' + mat] = v; } catch (e) { return false; }
-    return before !== JSON.stringify(mats(Store.t(tid) || { mats: 4 }).map(m => this.get(tid, m)));
+    return before !== JSON.stringify(keys.map(m => this.get(tid, m)));
   },
 };
 function livePoll(tid, ms = 1500) { if (MODE === 'supa') timers.push(setInterval(async () => { if (await Live.poll(tid)) PAGE.onExt?.('live'); }, ms)); }
@@ -558,6 +558,7 @@ async function route() {
   if (p[0] === 'account') return pageAccount();
   if (p[0] === 't' && t) return pageT(t, p[2] || 'info');
   if (p[0] === 'tablo' && t) return pageTablo(t, p[2] || 'A');
+  if (p[0] === 'screen' && t) return pageScreen(t);
   if (p[0] === 'admin' && !p[1]) return pageAdminList();
   if ((p[0] === 'admin' || p[0] === 'judge') && t) {
     if (!ME) return needLogin('Войдите как организатор.');
@@ -802,11 +803,16 @@ function pageT(t, tab) {
   app.innerHTML = `<div class="wrap phead">
     <div class="row"><span class="badge ${t.status}">${STATUS[t.status]}</span><span class="muted t-where">${fmtDate(t.date)} · ${flag(t)} ${esc(t.city)}, ${esc(cName(t))}</span>${isOwner(t) ? `<a class="btn btn-xs" href="#/admin/${t.id}">Управлять турниром</a>` : ''}</div>
     <h1 style="margin-top:12px">${esc(t.name)}</h1>
+    <div id="tnews">${newsHTML(t)}</div>
     <div class="tabs">${tabs.map(([k, l]) => `<a href="#/t/${t.id}/${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div>
     <div id="tab"></div></div>`;
   const el = $('#tab');
   const fn = { info: tabInfo, reg: tabReg, people: tabPeople, brackets: tabBrackets, live: tabLive, results: tabResults }[tab] || tabInfo;
   fn(t, el);
+  const upNews = () => { const n = $('#tnews'); if (n) n.innerHTML = newsHTML(t); };
+  const prevExt = PAGE.onExt; PAGE.onExt = k => { prevExt?.(k); if (k === 'live') upNews(); };
+  Live.poll(t.id).then(ch => ch && upNews());
+  if (MODE === 'supa' && !['live'].includes(tab)) timers.push(setInterval(() => Live.poll(t.id).then(ch => ch && upNews()), 30000));
   if (MODE === 'supa' && ['people', 'brackets', 'results'].includes(tab)) timers.push(setInterval(async () => {
     const nt = await Store.refreshT(t.id).catch(() => null); if (nt && $('#tab') === el) fn(nt, el);
   }, 20000));
@@ -953,20 +959,62 @@ function printApp(t, club, coach, list) {
 }
 
 /* ---------- Участники ---------- */
-function tabPeople(t, el) {
-  const cs = sortCats(t.categories).filter(c => catAth(t, c.id).length);
-  const none = t.athletes.filter(a => !a.catId || !catById(t, a.catId));
-  const q0 = $('#q')?.value || '';
-  el.innerHTML = `<div class="row" style="margin-bottom:16px"><input id="q" placeholder="Поиск по фамилии или клубу" style="max-width:360px" value="${esc(q0)}"></div><div id="plist"></div>`;
-  const draw = q => {
-    q = q.toLowerCase();
-    const f = a => !q || (a.name + ' ' + a.club).toLowerCase().includes(q);
-    const block = (title, list) => { list = list.filter(f); return list.length ? `<div class="box"><h3>${esc(title)} <span class="muted">· ${list.length}</span></h3><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Ф.И.О.</th><th>Клуб</th><th>Лет</th><th>Вес</th><th>Кю</th></tr></thead><tbody>${list.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(a.club)}</td><td>${ageOf(t, a) ?? ''}</td><td>${a.weight}</td><td>${esc(a.kyu)}</td></tr>`).join('')}</tbody></table></div></div>` : ''; };
-    $('#plist').innerHTML = (cs.map(c => block(catName(c), catAth(t, c.id))).join('') + (none.length ? block('Без категории', none) : '')) || '<p class="muted">Пока никто не зарегистрирован.</p>';
-  };
-  draw(q0); $('#q').oninput = e => draw(e.target.value);
+// цвет пояса по кю (киокушинкай)
+function beltOf(kyu) {
+  const k = parseInt(String(kyu || '').replace(/[^\d]/g, ''), 10);
+  if (/дан/i.test(String(kyu))) return ['#111', 'дан'];
+  if (!k && k !== 0) return null;
+  if (k === 0) return ['#fff', 'без пояса'];
+  return k >= 10 ? ['#f08a24', 'оранжевый'] : k === 9 ? ['#f08a24', 'оранжевый'] : k >= 7 ? ['#2f6fd6', 'синий'] : k >= 5 ? ['#e8c21c', 'жёлтый'] : k >= 3 ? ['#2f9e55', 'зелёный'] : ['#7a4a26', 'коричневый'];
 }
-
+const AVA = ['#c8202b', '#1f6feb', '#2f9e55', '#8b5cf6', '#e8890c', '#0e9aa7', '#d6336c', '#495057'];
+const avaColor = s => AVA[[...String(s || '')].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % AVA.length];
+const initials = n => String(n || '').trim().split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase();
+function tabPeople(t, el) {
+  const all = t.athletes.slice().sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  const num = new Map(all.map((a, i) => [a.id, String(i + 1).padStart(3, '0')]));
+  const clubKey = a => (a.club || '').trim() || 'Без клуба', coachKey = a => (a.coach || '').trim() || 'Без тренера';
+  const cs = sortCats(t.categories).filter(c => catAth(t, c.id).length);
+  const S = PAGE.people ||= { by: 'club', sel: '', q: '', cat: '' };
+  if (!all.length) { el.innerHTML = `<div class="card ppl-empty">${ADM_ICO.people}<h3>Пока никто не зарегистрирован</h3><p class="muted">Участники появятся здесь, как только тренеры подадут заявки.</p>${t.status === 'reg' ? `<a class="btn btn-red" href="#/t/${t.id}/reg">Подать заявку</a>` : ''}</div>`; return; }
+  el.innerHTML = `<div class="ppl">
+    <aside class="ppl-side"><div class="seg"><button data-by="club">Клубы</button><button data-by="coach">Тренеры</button></div><div id="pgroups"></div></aside>
+    <div class="ppl-main">
+      <div class="ppl-tools"><div class="ppl-search">${SI('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>')}<input id="pq" placeholder="Поиск по имени, клубу или тренеру…" value="${esc(S.q)}"></div>
+        <select id="pcat"><option value="">Все категории</option>${cs.map(c => `<option value="${c.id}" ${S.cat === c.id ? 'selected' : ''}>${esc(catName(c))}</option>`).join('')}<option value="none" ${S.cat === 'none' ? 'selected' : ''}>Без категории</option></select></div>
+      <div class="ppl-list" id="prows"></div>
+    </div></div>`;
+  const key = a => S.by === 'club' ? clubKey(a) : coachKey(a);
+  const drawGroups = () => {
+    $$('.seg button', el).forEach(b => b.classList.toggle('on', b.dataset.by === S.by));
+    const g = {}; all.forEach(a => g[key(a)] = (g[key(a)] || 0) + 1);
+    const list = Object.entries(g).sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0], 'ru'));
+    $('#pgroups').innerHTML = `<button class="pg ${S.sel ? '' : 'on'}" data-g=""><span>${S.by === 'club' ? 'Все клубы' : 'Все тренеры'}</span><b>${all.length}</b></button>`
+      + list.map(([n, c]) => `<button class="pg ${S.sel === n ? 'on' : ''}" data-g="${esc(n)}" title="${esc(n)}">${S.by === 'club' ? `<i class="dot" style="background:${avaColor(n)}"></i>` : ''}<span>${esc(n)}</span><b>${c}</b></button>`).join('');
+    $$('#pgroups .pg').forEach(b => b.onclick = () => { S.sel = b.dataset.g; drawGroups(); drawRows(); });
+  };
+  const drawRows = () => {
+    const q = S.q.trim().toLowerCase();
+    const list = all.filter(a => (!S.sel || key(a) === S.sel)
+      && (!S.cat || (S.cat === 'none' ? !catById(t, a.catId) : a.catId === S.cat))
+      && (!q || [a.name, a.club, a.coach].join(' ').toLowerCase().includes(q)));
+    $('#prows').innerHTML = `<div class="pr head"><span>№</span><span>Участник</span><span>Клуб · тренер</span><span>Кю</span><span>Категория</span></div>`
+      + (list.map(a => {
+        const c = catById(t, a.catId), b = beltOf(a.kyu), age = ageOf(t, a);
+        return `<div class="pr"><span class="pn">${num.get(a.id)}</span>
+          <div class="pa"><span class="ava" style="background:${avaColor(a.club || a.name)}">${esc(initials(a.name))}</span><div><b>${esc(a.name)}</b>
+            <div class="pm">${flag(t)}<span>${age != null ? age + ' ' + plural(age, 'год', 'года', 'лет') : ''}${a.weight ? ' · ' + a.weight + ' кг' : ''}</span></div></div></div>
+          <div class="pc"><b>${esc(a.club || '—')}</b>${a.coach ? `<div class="muted">${esc(a.coach)}</div>` : ''}</div>
+          <div class="pk">${b ? `<i class="belt" style="background:${b[0]}" title="${b[1]}"></i>` : ''}<span>${a.kyu !== '' && a.kyu != null ? esc(/кю|дан/i.test(a.kyu) ? a.kyu : a.kyu + ' кю') : '—'}</span></div>
+          <div>${c ? `<span class="cat-pill">${esc(catName(c))}</span>` : '<span class="cat-pill none">нет категории</span>'}</div></div>`;
+      }).join('') || `<div class="pr-empty muted">Никого не нашлось. Попробуйте другой запрос.</div>`)
+      + `<div class="pr-foot muted">Показано ${list.length} из ${all.length}</div>`;
+  };
+  $$('.seg button', el).forEach(b => b.onclick = () => { S.by = b.dataset.by; S.sel = ''; drawGroups(); drawRows(); });
+  $('#pq').oninput = e => { S.q = e.target.value; drawRows(); };
+  $('#pcat').onchange = e => { S.cat = e.target.value; drawRows(); };
+  drawGroups(); drawRows();
+}
 /* ---------- Сетки ---------- */
 function bracketHTML(t, c, opts = {}) {
   const br = t.brackets?.[c.id];
@@ -1055,13 +1103,36 @@ function pageAdminList() {
     download(`турниры-копия-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ tournaments: full }, null, 1), 'application/json');
   };
 }
+const SI = p => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
+const ADM_ICO = {
+  main: SI('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
+  cats: SI('<path d="M4 6h16M4 12h10M4 18h6"/>'),
+  people: SI('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.6a3.5 3.5 0 0 1 0 6.8M21.5 20c0-2.8-1.6-4.8-4-5.6"/>'),
+  draw: SI('<rect x="3" y="4" width="6" height="5" rx="1"/><rect x="3" y="15" width="6" height="5" rx="1"/><rect x="15" y="9.5" width="6" height="5" rx="1"/><path d="M9 6.5h3v11H9M12 12h3"/>'),
+  mats: SI('<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>'),
+  protocol: SI('<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r=".6" fill="currentColor"/><circle cx="4.5" cy="12" r=".6" fill="currentColor"/><circle cx="4.5" cy="18" r=".6" fill="currentColor"/>'),
+  screen: SI('<rect x="2.5" y="4" width="19" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>'),
+  diplomas: SI('<circle cx="12" cy="15" r="5"/><path d="M8.5 11 6 3h4l2 5 2-5h4l-2.5 8"/><path d="M12 13v4"/>'),
+  news: SI('<path d="M3 10v4a1 1 0 0 0 1 1h2l5 4V5L6 9H4a1 1 0 0 0-1 1z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/>'),
+  results: SI('<path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 0 1-10 0V4z"/><path d="M17 5h3v2a3 3 0 0 1-3 3M7 5H4v2a3 3 0 0 0 3 3"/>'),
+};
+const ADM_MENU = [
+  ['Турнир', [['main', 'Основное'], ['cats', 'Категории']]],
+  ['Управление', [['people', 'Участники'], ['draw', 'Жеребьёвка'], ['mats', 'Татами и пульты'], ['protocol', 'Протокол боёв'], ['screen', 'Табло турнира'], ['diplomas', 'Дипломы'], ['news', 'Объявления'], ['results', 'Итоги']]],
+];
 function pageAdmin(t, tab) {
-  const tabs = [['main', 'Основное'], ['cats', 'Категории'], ['people', 'Участники'], ['draw', 'Жеребьёвка и сетки'], ['mats', 'Судейство и табло'], ['results', 'Итоги']];
+  const fns = { main: admMain, cats: admCats, people: admPeople, draw: admDraw, mats: admMats, protocol: admProtocol, screen: admScreen, diplomas: admDiplomas, news: admNews, results: tabResults };
+  if (!fns[tab]) tab = 'main';
+  const newsN = (Live.get(t.id, 'NEWS')?.items || []).length;
+  const title = ADM_MENU.flatMap(g => g[1]).find(x => x[0] === tab)[1];
   app.innerHTML = `<div class="wrap phead"><a href="#/admin" class="muted">← Мои турниры</a>
     <h1 style="margin-top:10px">${esc(t.name)}</h1><div class="row"><span class="badge ${t.status}">${STATUS[t.status]}</span><a class="muted" href="#/t/${t.id}">Открыть публичную страницу →</a></div>
-    <div class="tabs">${tabs.map(([k, l]) => `<a href="#/admin/${t.id}/${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div><div id="tab"></div></div><div style="height:40px"></div>`;
-  const el = $('#tab');
-  ({ main: admMain, cats: admCats, people: admPeople, draw: admDraw, mats: admMats, results: tabResults }[tab] || admMain)(t, el);
+    <div class="adm">
+      <nav class="side">${ADM_MENU.map(([g, items]) => `<div class="side-g">${g}</div>${items.map(([k, l]) => `<a href="#/admin/${t.id}/${k}" class="${k === tab ? 'on' : ''} ${k === 'news' ? 'hot' : ''}">${ADM_ICO[k]}<span>${l}</span>${k === 'news' && newsN ? `<i class="side-n">${newsN}</i>` : ''}</a>`).join('')}`).join('')}</nav>
+      <div class="adm-main"><h2 class="adm-h">${title}</h2><div id="tab"></div></div>
+    </div></div><div style="height:40px"></div>`;
+  fns[tab](t, $('#tab'));
+  const on = $('.side a.on'), sd = $('.side'); if (on && sd.scrollWidth > sd.clientWidth) sd.scrollLeft = on.offsetLeft - sd.clientWidth / 2 + on.offsetWidth / 2;
 }
 // уменьшает фото до 1600px по длинной стороне и сжимает в JPEG — быстро грузится даже с телефона
 function shrinkImage(file, max = 1600, q = 0.82) {
@@ -1223,6 +1294,203 @@ function admMats(t, el) {
   <div class="grid">${mats(t).map(m => { const q = matQueue(t, m); const left = q.filter(x => !x.m.w).length; return `<div class="card"><h3>Татами ${m}</h3><p class="muted">${t.categories.filter(c => c.mat === m && catAth(t, c.id).length).length} категорий · осталось боёв: ${left} из ${q.length}</p>
     <div class="row"><a class="btn btn-red btn-sm" href="#/judge/${t.id}/${m}" target="_blank">Пульт судьи</a><a class="btn btn-sm" href="#/tablo/${t.id}/${m}" target="_blank">Табло зала</a></div></div>`; }).join('')}</div>
   <p class="muted" style="margin-top:18px">Распределить категории по татами можно во вкладке «Категории» (столбец «Татами»).</p>`;
+}
+
+/* ---------- Протокол боёв ---------- */
+const HOW_TXT = { waza: 'ваза-ари авасэтэ иппон', ippon: 'иппон', hantei: 'решение судей', shikkaku: 'дисквалификация соперника', manual: 'вручную' };
+function protocolRows(t) {
+  return mats(t).flatMap(mt => matQueue(t, mt).map(q => {
+    const A = athlete(t, q.m.a), B = athlete(t, q.m.b), W = q.m.w && athlete(t, q.m.w), s = q.m.s || {};
+    return { ...q, mat: mt, A, B, W, side: q.m.w ? (q.m.w === q.m.a ? 'a' : 'b') : null, s,
+      score: q.m.w && s.how !== 'manual' ? `${s.aw ?? 0} : ${s.bw ?? 0}` : '', chui: q.m.w && (s.ac || s.bc) ? `${s.ac || 0} : ${s.bc || 0}` : '',
+      how: q.m.w ? (HOW_TXT[s.how] || '') : '' };
+  }));
+}
+function admProtocol(t, el) {
+  const all = protocolRows(t);
+  let f = { mat: '', st: '', q: '' };
+  const draw = () => {
+    const q = f.q.trim().toLowerCase();
+    const list = all.filter(x => (!f.mat || x.mat === f.mat) && (!f.st || (f.st === 'done' ? x.m.w : !x.m.w))
+      && (!q || [x.A?.name, x.B?.name, x.A?.club, x.B?.club, catName(x.c), x.num].join(' ').toLowerCase().includes(q)));
+    const done = all.filter(x => x.m.w).length;
+    $('#plist').innerHTML = list.length ? `<div class="tbl-wrap"><table class="tbl proto"><thead><tr><th>№</th><th>Категория · круг</th><th>АКА</th><th>ШИРО</th><th>Счёт</th><th>Чуй</th><th>Победа</th><th></th></tr></thead><tbody>
+      ${list.map(x => `<tr data-mid="${x.m.id}" class="${x.m.w ? '' : 'wait'}"><td><b>${x.num}</b></td><td>${esc(catName(x.c))}<div class="muted" style="font-size:12px">${roundName(x.r, x.last)}</div></td>
+        <td class="${x.side === 'a' ? 'win' : ''}">${x.A ? esc(x.A.name) + `<div class="muted" style="font-size:12px">${esc(x.A.club || '')}</div>` : '<span class="muted">ожидает</span>'}</td>
+        <td class="${x.side === 'b' ? 'win' : ''}">${x.B ? esc(x.B.name) + `<div class="muted" style="font-size:12px">${esc(x.B.club || '')}</div>` : '<span class="muted">ожидает</span>'}</td>
+        <td>${x.score}</td><td>${x.chui}</td><td>${x.W ? `<b>${x.side === 'a' ? 'АКА' : 'ШИРО'}</b><div class="muted" style="font-size:12px">${esc(x.how)}</div>` : '<span class="muted">не проведён</span>'}</td>
+        <td>${x.m.a && x.m.b ? '<button class="btn btn-xs">Изменить</button>' : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Ничего не найдено.</p>';
+    $('#pcount').textContent = `Проведено ${done} из ${all.length}`;
+    $$('#plist tr[data-mid] .btn').forEach(b => b.onclick = () => {
+      const x = all.find(y => y.m.id === b.closest('tr').dataset.mid);
+      adminMatch(t, x.c, x.r, x.k, () => admProtocol(t, el));
+    });
+  };
+  if (!all.length) { el.innerHTML = `<div class="card"><p class="muted" style="margin:0">Боёв пока нет — сначала проведите жеребьёвку.</p><a class="btn btn-red btn-sm" style="margin-top:12px" href="#/admin/${t.id}/draw">К жеребьёвке</a></div>`; return; }
+  el.innerHTML = `<div class="box"><div class="row" style="justify-content:space-between">
+      <div class="row pfil"><input id="pq" placeholder="Поиск: фамилия, клуб, номер боя" style="min-width:240px">
+        <select id="pmat"><option value="">Все татами</option>${mats(t).map(m => `<option value="${m}">Татами ${m}</option>`).join('')}</select>
+        <select id="pst"><option value="">Все бои</option><option value="done">Проведённые</option><option value="wait">Не проведённые</option></select></div>
+      <div class="row"><span class="muted" id="pcount"></span><button class="btn btn-sm" id="pxls">Скачать (Excel)</button><button class="btn btn-sm" id="pprint">Печать</button></div></div>
+    <div id="plist" style="margin-top:14px"></div></div>`;
+  $('#pq').oninput = e => { f.q = e.target.value; draw(); };
+  $('#pmat').onchange = e => { f.mat = e.target.value; draw(); };
+  $('#pst').onchange = e => { f.st = e.target.value; draw(); };
+  $('#pxls').onclick = () => download(`Протокол боёв — ${t.name}.csv`, csv([['№', 'Татами', 'Категория', 'Круг', 'АКА', 'Клуб АКА', 'ШИРО', 'Клуб ШИРО', 'Победитель', 'Как', 'Ваза-ари', 'Чуй'],
+    ...all.map(x => [x.num, x.mat, catName(x.c), roundName(x.r, x.last), x.A?.name || '', x.A?.club || '', x.B?.name || '', x.B?.club || '', x.W?.name || '', x.how, x.score, x.chui])]), 'text/csv');
+  $('#pprint').onclick = () => {
+    const w = window.open('', '_blank');
+    w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Протокол боёв — ${esc(t.name)}</title><style>body{font:12px Arial,sans-serif;margin:24px}h2{margin:0 0 4px}table{width:100%;border-collapse:collapse;margin-top:12px}td,th{border:1px solid #999;padding:4px 6px;text-align:left;vertical-align:top}th{background:#eee}.w{font-weight:bold}</style></head><body>
+      <h2>Протокол боёв</h2><div>${esc(t.name)} · ${fmtDate(t.date)} · ${esc(t.city)}</div>
+      <table><tr><th>№</th><th>Категория</th><th>Круг</th><th>АКА</th><th>ШИРО</th><th>Победитель</th><th>Как</th><th>Счёт</th><th>Чуй</th></tr>
+      ${all.map(x => `<tr><td>${x.num}</td><td>${esc(catName(x.c))}</td><td>${roundName(x.r, x.last)}</td><td class="${x.side === 'a' ? 'w' : ''}">${esc(x.A?.name || '')}</td><td class="${x.side === 'b' ? 'w' : ''}">${esc(x.B?.name || '')}</td><td>${esc(x.W?.name || '')}</td><td>${esc(x.how)}</td><td>${x.score}</td><td>${x.chui}</td></tr>`).join('')}</table>
+      <p style="margin-top:28px">Главный судья: ____________________ &nbsp;&nbsp;&nbsp; Главный секретарь: ____________________</p>
+      <script>window.onload=()=>window.print()<\/script></body></html>`);
+    w.document.close();
+  };
+  draw();
+}
+
+/* ---------- Табло турнира (все татами на одном экране) ---------- */
+function admScreen(t, el) {
+  el.innerHTML = `<div class="box screen-promo"><div>
+      <h3>Общее табло турнира</h3>
+      <p class="muted">Все татами на одном экране: кто сейчас дерётся, счёт и время, следующие бои, свежие объявления бегущей строкой. Откройте на телевизоре или проекторе у входа в зал — нажмите <b>F</b> для полного экрана. Обновляется само.</p>
+      <div class="row"><a class="btn btn-red" href="#/screen/${t.id}" target="_blank">Открыть табло турнира ↗</a><button class="btn btn-sm" id="cpy">Скопировать ссылку</button></div></div>
+      <div class="screen-mini">${mats(t).map(m => `<div><b>${m}</b></div>`).join('')}</div></div>
+    <h3 class="sub" style="margin-top:28px">Табло отдельных татами</h3>
+    <div class="grid">${mats(t).map(m => `<div class="card"><h3>Татами ${m}</h3><p class="muted" style="font-size:14px">Большой счёт для зрителей у татами.</p><a class="btn btn-sm" href="#/tablo/${t.id}/${m}" target="_blank">Табло татами ${m} ↗</a></div>`).join('')}</div>`;
+  $('#cpy').onclick = async e => {
+    const url = location.href.split('#')[0] + `#/screen/${t.id}`;
+    try { await navigator.clipboard.writeText(url); e.target.textContent = 'Скопировано ✓'; } catch (_) { prompt('Ссылка на табло:', url); }
+  };
+}
+function pageScreen(t) {
+  document.body.classList.add('tablo'); document.title = `Табло · ${t.name}`;
+  const n = Math.min(4, mats(t).length);
+  let newsKey = null;
+  app.innerHTML = `<div class="scr"><div class="scr-top"><div class="scr-brand"><svg class="mark" style="--jj-b:#fff"><use href="#jj"/></svg><b>${esc(t.name)}</b></div><span>${fmtDate(t.date)} · ${esc(t.city)}</span><span id="clock"></span></div>
+    <div class="scr-grid n${n}" id="sgrid"></div><div id="snews"></div></div><a class="btn btn-xs tb-exit" href="#/t/${t.id}/live">✕</a>`;
+  function draw() {
+    const nt = Store.t(t.id) || t, news = (Live.get(t.id, 'NEWS')?.items || []);
+    $('#sgrid').innerHTML = `${mats(nt).map(m => {
+        const st = Live.get(t.id, m), q = matQueue(nt, m).filter(x => x.m.a && x.m.b && !x.m.w && x.m.id !== st?.mid).slice(0, 3);
+        return `<div class="scr-mat"><div class="scr-mh"><span>ТАТАМИ <b>${m}</b></span>${st ? `<span class="scr-live">● ${esc(st.num || '')}</span>` : ''}</div>
+          ${st ? `<div class="scr-cat">${esc(st.cat)} · <b>${esc(st.round)}</b></div>
+            <div class="scr-f aka ${st.winner === 'a' ? 'won' : ''}"><div><div class="nm">${esc(st.aka.name)}</div><div class="cl">${esc(st.aka.club || '')}${st.ac ? ` · <b>чуй ${st.ac}</b>` : ''}</div></div><div class="sc">${st.aw}</div></div>
+            <div class="scr-f shiro ${st.winner === 'b' ? 'won' : ''}"><div><div class="nm">${esc(st.shiro.name)}</div><div class="cl">${esc(st.shiro.club || '')}${st.bc ? ` · <b>чуй ${st.bc}</b>` : ''}</div></div><div class="sc">${st.bw}</div></div>
+            <div class="scr-time" data-mat="${m}">${st.winner ? `ПОБЕДА ${st.winner === 'a' ? 'АКА' : 'ШИРО'}` : fmtT(tRem(st.timer))}</div>`
+          : `<div class="scr-idle">Ожидание боя</div>`}
+          <div class="scr-next"><div class="lbl">Следующие</div>${q.map(x => `<div><b>${x.num}</b> ${esc(athlete(nt, x.m.a)?.name)} — ${esc(athlete(nt, x.m.b)?.name)}</div>`).join('') || '<div class="muted">—</div>'}</div></div>`;
+      }).join('')}`;
+    // бегущую строку перерисовываем только когда меняются объявления — иначе она бы дёргалась
+    const nk = JSON.stringify(news.map(x => [x.text, x.imp]));
+    if (nk !== newsKey) {
+      newsKey = nk;
+      $('#snews').innerHTML = news.length ? `<div class="scr-news"><span class="lbl">ОБЪЯВЛЕНИЯ</span><div class="tick"><div class="tick-in">${news.map(x => `<span class="${x.imp ? 'imp' : ''}">${esc(x.text)}</span>`).join('')}</div></div></div>` : '';
+      const ti = $('.tick-in'); if (ti) ti.style.animationDuration = Math.max(18, ti.textContent.length / 7) + 's';
+    }
+  }
+  draw(); PAGE.onExt = draw;
+  livePoll(t.id, 1500); Live.poll(t.id).then(ch => ch && draw());
+  if (MODE === 'supa') timers.push(setInterval(async () => { if (await Store.refreshT(t.id).catch(() => null)) draw(); }, 20000));
+  timers.push(setInterval(() => {
+    $$('.scr-time[data-mat]').forEach(e => { const st = Live.get(t.id, e.dataset.mat); if (st && !st.winner) { const r = tRem(st.timer); e.textContent = fmtT(r); e.classList.toggle('low', r <= 10000); } });
+    const c = $('#clock'); if (c) c.textContent = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  }, 250));
+  document.onkeydown = e => { if (e.key === 'f' || e.key === 'F') document.documentElement.requestFullscreen?.(); };
+}
+
+/* ---------- Дипломы ---------- */
+function admDiplomas(t, el) {
+  const KEYD = 'dipl:' + t.id;
+  const cfg = Object.assign({ title: 'ДИПЛОМ', judge: '', secretary: '', places: '123', style: 'red' }, JSON.parse(localStorage.getItem(KEYD) || '{}'));
+  const cs = sortCats(t.categories).filter(c => podium(t.brackets?.[c.id]));
+  const winners = c => { const p = podium(t.brackets[c.id]); return [[p.gold, 1], [p.silver, 2], ...p.bronze.map(b => [b, 3])].filter(([id]) => athlete(t, id)).map(([id, n]) => ({ a: athlete(t, id), n, c })); };
+  if (!cs.length) { el.innerHTML = `<div class="card"><p class="muted" style="margin:0">Дипломы появятся, когда в категориях будут определены призёры (проведён финал).</p></div>`; return; }
+  el.innerHTML = `<div class="box"><h3>Оформление</h3><div class="fgrid">
+      <div><label>Заголовок</label><input id="d_title" value="${esc(cfg.title)}"></div>
+      <div><label>Цвет рамки</label><select id="d_style"><option value="red" ${cfg.style === 'red' ? 'selected' : ''}>Красный</option><option value="gold" ${cfg.style === 'gold' ? 'selected' : ''}>Золотой</option><option value="dark" ${cfg.style === 'dark' ? 'selected' : ''}>Чёрный</option></select></div>
+      <div><label>Главный судья (Ф.И.О.)</label><input id="d_judge" value="${esc(cfg.judge)}" placeholder="Иванов И.И."></div>
+      <div><label>Главный секретарь (Ф.И.О.)</label><input id="d_secretary" value="${esc(cfg.secretary)}" placeholder="Петрова А.А."></div>
+      <div><label>Какие места</label><select id="d_places"><option value="123" ${cfg.places === '123' ? 'selected' : ''}>1, 2 и 3 места</option><option value="1" ${cfg.places === '1' ? 'selected' : ''}>Только 1 место</option><option value="12" ${cfg.places === '12' ? 'selected' : ''}>1 и 2 места</option></select></div>
+    </div></div>
+    <div class="box"><div class="row" style="justify-content:space-between;margin-bottom:10px"><h3 style="margin:0">Категории с призёрами · ${cs.length}</h3>
+      <div class="row"><button class="btn btn-sm btn-ghost" id="dall">Выбрать все</button><button class="btn btn-sm btn-ghost" id="dnone">Снять все</button><button class="btn btn-red" id="dprint">Распечатать дипломы</button></div></div>
+      <div class="dlist">${cs.map(c => `<label class="dcat"><input type="checkbox" value="${c.id}" checked><div><b>${esc(catName(c))}</b><div class="muted" style="font-size:13px">${winners(c).map(w => `${w.n}. ${esc(w.a.name)}`).join(' · ')}</div></div></label>`).join('')}</div>
+      <p class="muted" style="font-size:14px;margin:12px 0 0">Каждый диплом — отдельный лист А4 (альбомный). В окне печати выберите принтер или «Сохранить как PDF».</p></div>`;
+  const saveCfg = () => { ['title', 'judge', 'secretary', 'places', 'style'].forEach(k => cfg[k] = $('#d_' + k).value); localStorage.setItem(KEYD, JSON.stringify(cfg)); };
+  $$('[id^=d_]', el).forEach(i => i.onchange = saveCfg);
+  $('#dall').onclick = () => $$('.dcat input', el).forEach(i => i.checked = true);
+  $('#dnone').onclick = () => $$('.dcat input', el).forEach(i => i.checked = false);
+  $('#dprint').onclick = () => {
+    saveCfg();
+    const ids = $$('.dcat input:checked', el).map(i => i.value);
+    const list = cs.filter(c => ids.includes(c.id)).flatMap(winners).filter(w => cfg.places.includes(String(w.n)));
+    if (!list.length) return alert('Выберите хотя бы одну категорию.');
+    printDiplomas(t, list, cfg);
+  };
+}
+function printDiplomas(t, list, cfg) {
+  const col = { red: '#c8202b', gold: '#b8893a', dark: '#1a1a1a' }[cfg.style] || '#c8202b';
+  const ROMAN = { 1: 'I', 2: 'II', 3: 'III' }, MEDAL = { 1: '#d4a531', 2: '#a7adb5', 3: '#b9824f' };
+  const w = window.open('', '_blank');
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Дипломы — ${esc(t.name)}</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800;900&family=Playfair+Display:wght@700;900&display=swap" rel="stylesheet">
+  <style>@page{size:A4 landscape;margin:0}*{box-sizing:border-box}body{margin:0;font-family:Inter,Arial,sans-serif;color:#1a1a1a}
+  .p{width:297mm;height:210mm;padding:12mm;page-break-after:always;position:relative}
+  .f{height:100%;border:2.5mm solid ${col};outline:.6mm solid ${col};outline-offset:-5mm;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:14mm 24mm;position:relative}
+  .org{font-size:13pt;letter-spacing:.2em;text-transform:uppercase;color:#666;font-weight:600}
+  h1{font-family:'Playfair Display',Georgia,serif;font-size:62pt;letter-spacing:.12em;margin:6mm 0 2mm;color:${col}}
+  .place{display:inline-flex;align-items:center;gap:5mm;font-size:22pt;font-weight:800;margin:2mm 0 6mm}
+  .medal{width:16mm;height:16mm;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:15pt;font-weight:900;box-shadow:inset 0 0 0 1.2mm rgba(255,255,255,.35)}
+  .aw{font-size:14pt;color:#555}.nm{font-size:34pt;font-weight:900;margin:3mm 0 2mm;line-height:1.1}.cl{font-size:14pt;color:#555}
+  .cat{font-size:15pt;margin-top:6mm}.tn{font-size:15pt;font-weight:700;margin-top:2mm}
+  .sig{position:absolute;bottom:14mm;left:24mm;right:24mm;display:flex;justify-content:space-between;font-size:11pt;color:#444}
+  .sig div{text-align:left}.ln{display:inline-block;width:45mm;border-bottom:.3mm solid #444;margin:0 3mm}
+  .dt{position:absolute;top:14mm;right:24mm;font-size:11pt;color:#777}</style></head><body>
+  ${list.map(x => `<div class="p"><div class="f"><div class="dt">${fmtDate(t.date)} · ${esc(t.city)}</div>
+    <div class="org">${esc(t.name)}</div><h1>${esc(cfg.title)}</h1>
+    <div class="place"><span class="medal" style="background:${MEDAL[x.n]}">${x.n}</span>${ROMAN[x.n]} МЕСТО</div>
+    <div class="aw">награждается</div><div class="nm">${esc(x.a.name)}</div><div class="cl">${esc(x.a.club || '')}${x.a.coach ? ' · тренер ' + esc(x.a.coach) : ''}</div>
+    <div class="cat">в категории <b>${esc(catName(x.c))}</b></div>
+    <div class="sig"><div>Главный судья<span class="ln"></span>${esc(cfg.judge)}</div><div>Главный секретарь<span class="ln"></span>${esc(cfg.secretary)}</div></div></div></div>`).join('')}
+  <script>document.fonts.ready.then(()=>setTimeout(()=>window.print(),300))<\/script></body></html>`);
+  w.document.close();
+}
+
+/* ---------- Объявления ---------- */
+const News = {
+  get: tid => Live.get(tid, 'NEWS')?.items || [],
+  set(tid, items) { Live.set(tid, 'NEWS', { items }); },
+};
+function admNews(t, el) {
+  const draw = () => {
+    const items = News.get(t.id);
+    el.innerHTML = `<div class="box"><h3>Новое объявление</h3>
+      <textarea id="ntext" placeholder="Например: Взвешивание с 8:00 до 9:30. Начало боёв в 10:00." style="min-height:90px"></textarea>
+      <div class="row" style="margin-top:10px;justify-content:space-between"><label class="chk"><input type="checkbox" id="nimp"> Важное (выделить красным)</label>
+      <button class="btn btn-red" id="nadd">Опубликовать</button></div>
+      <p class="muted" style="font-size:14px;margin:10px 0 0">Объявления видны всем на странице турнира и бегущей строкой на табло турнира. Появляются сразу.</p></div>
+      <div class="box"><h3>Опубликовано · ${items.length}</h3>${items.length ? `<div class="nlist">${items.map(x => `<div class="nitem ${x.imp ? 'imp' : ''}" data-id="${x.id}">
+        <div><div class="ntext">${esc(x.text)}</div><div class="muted" style="font-size:12px">${new Date(x.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}${x.imp ? ' · важное' : ''}</div></div>
+        <div class="row"><button class="btn btn-xs" data-a="imp">${x.imp ? 'Обычное' : 'Важное'}</button><button class="btn btn-xs btn-ghost" data-a="del">Удалить</button></div></div>`).join('')}</div>` : '<p class="muted" style="margin:0">Пока нет объявлений.</p>'}</div>`;
+    $('#nadd').onclick = () => {
+      const text = $('#ntext').value.trim(); if (!text) return $('#ntext').focus();
+      News.set(t.id, [{ id: uid(), text, imp: $('#nimp').checked, at: Date.now() }, ...News.get(t.id)]); draw(); refreshSide();
+    };
+    $$('.nitem [data-a]', el).forEach(b => b.onclick = () => {
+      const id = b.closest('.nitem').dataset.id, a = b.dataset.a;
+      if (a === 'del' && !confirm('Удалить объявление?')) return;
+      News.set(t.id, a === 'del' ? News.get(t.id).filter(x => x.id !== id) : News.get(t.id).map(x => x.id === id ? { ...x, imp: !x.imp } : x)); draw(); refreshSide();
+    });
+  };
+  const refreshSide = () => { const a = $('.side a.hot'); if (!a) return; const n = News.get(t.id).length; a.querySelector('.side-n')?.remove(); if (n) a.insertAdjacentHTML('beforeend', `<i class="side-n">${n}</i>`); };
+  draw(); Live.poll(t.id).then(ch => { if (ch) { draw(); refreshSide(); } });
+}
+function newsHTML(t) {
+  const items = News.get(t.id); if (!items.length) return '';
+  return `<div class="tnews">${items.slice(0, 5).map(x => `<div class="tn-item ${x.imp ? 'imp' : ''}">${ADM_ICO.news}<div><div>${esc(x.text)}</div><div class="muted" style="font-size:12px">${new Date(x.at).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div></div></div>`).join('')}</div>`;
 }
 
 /* ============================================================
