@@ -3,29 +3,41 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SEIKEN — турниры по каратэ</title>
-<meta name="description" content="Турниры по каратэ киокушинкай: онлайн-заявки, жеребьёвка, сетки, пульт судьи, табло зала и итоги.">
+<title>JEKPE JEK — турниры по каратэ</title>
+<meta name="description" content="JEKPE JEK — платформа для турниров по каратэ: онлайн-заявки, жеребьёвка, сетки, пульт судьи, табло зала и итоги.">
+<link rel="icon" href="favicon.svg?v=8" type="image/svg+xml">
+<meta name="theme-color" content="#ffffff">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <!-- знак JEKPE JEK: две J — красная и тёмная, как два бойца в поединке -->
+  <symbol id="jj" viewBox="0 0 64 64">
+    <path d="M44 6 V38 A12 12 0 0 1 32 50" fill="none" stroke="var(--jj-a,#c8202b)" stroke-width="9"/>
+    <path d="M20 58 V26 A12 12 0 0 1 32 14" fill="none" stroke="var(--jj-b,#1a1a1a)" stroke-width="9"/>
+  </symbol>
+</defs></svg>
 <header class="hdr">
   <div class="wrap hdr-in">
-    <a href="#/" class="logo"><img src="logo.jpg" alt=""><span><b id="brand">SEIKEN</b><small>турниры</small></span></a>
+    <a href="#/" class="logo" aria-label="JEKPE JEK — на главную">
+      <svg class="mark"><use href="#jj"/></svg>
+      <span><b class="wm">JEKPE<i></i>JEK</b><small>турниры по каратэ</small></span>
+    </a>
     <nav class="nav" id="nav"></nav>
   </div>
 </header>
 <main id="app"></main>
 <footer class="ftr">
   <div class="wrap ftr-in">
-    <div><b>SEIKEN</b> · турниры по каратэ<br><span class="muted" id="ftr-org"></span></div>
+    <div class="logo"><svg class="mark sm"><use href="#jj"/></svg><span><b class="wm">JEKPE<i></i>JEK</b><small>платформа для турниров по каратэ</small></span></div>
     <div class="ftr-links"><a href="#/tournaments">Турниры</a><a href="#/account">Кабинет</a><a id="ftr-wa" target="_blank" rel="noopener">WhatsApp</a></div>
   </div>
 </footer>
 <div id="modal" class="modal" hidden></div>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
-<script src="config.js?v=4"></script>
-<script src="app.js?v=4"></script>
+<script src="config.js?v=8"></script>
+<script src="app.js?v=8"></script>
 </body>
 </html>

@@ -3,8 +3,7 @@
    НАСТРОЙКИ САЙТА — можно менять
    ============================================================ */
 const SITE = {
-  brand: 'SEIKEN',
-  org: 'Toleukhanov «Seiken» Team',
+  brand: 'JEKPE JEK',
   city: 'Өскемен',
   whatsapp: '77757068548',
 };
@@ -68,6 +67,24 @@ function errText(e) {
   if (/Failed to fetch|NetworkError/i.test(m)) return 'Нет связи с сервером. Проверьте интернет';
   return m || 'Неизвестная ошибка';
 }
+/* Фоновое сохранение: экран меняется сразу, запросы идут по очереди (порядок сохраняется). */
+let saveQ = Promise.resolve(), pend = 0, indT;
+function ind() {
+  let el = $('#saving'); if (!el) { el = document.createElement('div'); el.id = 'saving'; document.body.appendChild(el); }
+  clearTimeout(indT);
+  if (pend > 0) { el.textContent = 'Сохранение…'; el.className = 'on'; }
+  else { el.textContent = 'Сохранено ✓'; el.className = 'on ok'; indT = setTimeout(() => el.className = '', 1500); }
+}
+function bg(fn, t, msg) {
+  pend++; ind();
+  saveQ = saveQ.then(() => fn()).catch(async e => {
+    alert((msg || 'Не сохранилось') + ': ' + errText(e) + '\nДанные будут загружены заново.');
+    if (t && MODE === 'supa') await Store.refreshT(t.id, true).catch(() => { });
+    route();
+  }).finally(() => { pend--; ind(); });
+  return saveQ;
+}
+window.addEventListener('beforeunload', e => { if (pend > 0) { e.preventDefault(); e.returnValue = ''; } });
 async function safe(p, msg) { try { return await p; } catch (e) { alert((msg ? msg + ': ' : 'Ошибка: ') + errText(e)); throw e; } }
 
 /* ============================================================
@@ -139,7 +156,7 @@ function undoResult(br, r, k) {
 async function setResult(t, cid, r, k, side, s) {
   const br = t.brackets[cid], m = br.rounds[r][k];
   m.w = side === 'a' ? m.a : m.b; m.s = s; advance(br, r, k);
-  await safe(API.saveBracket(t, cid), 'Результат не сохранился');
+  bg(() => API.saveBracket(t, cid), t, 'Результат не сохранился');
 }
 function roundName(r, last) {
   const d = last - r;
@@ -199,11 +216,17 @@ const Store = {
   t(id) { return this.data.tournaments.find(t => t.id === id); },
   async ensure() { if (!this.loaded) await this.refresh(); },
   async refresh() { this.data.tournaments = await API.loadAll(); this.loaded = true; },
-  async refreshT(id) {
-    const nt = await API.loadOne(id); if (!nt) return null;
-    const i = this.data.tournaments.findIndex(t => t.id === id);
-    if (i >= 0) this.data.tournaments[i] = nt; else this.data.tournaments.push(nt);
-    return nt;
+  full: new Set(),   // турниры, у которых загружены полные данные владельца
+  // force=true — даже если есть несохранённые изменения (после ошибки)
+  async refreshT(id, force) {
+    if (pend > 0 && !force) return null;
+    const cur = this.t(id);
+    const nt = await API.loadOne(id, cur); if (!nt) return null;
+    if (pend > 0 && !force) return null;   // пока грузили, появились правки — не затираем их
+    if (cur) { for (const k of Object.keys(cur)) if (!(k in nt)) delete cur[k]; Object.assign(cur, nt); }
+    else this.data.tournaments.push(nt);
+    if (isOwner(nt)) this.full.add(id);
+    return cur || nt;
   },
 };
 
@@ -229,12 +252,17 @@ const SupaAPI = {
     B.forEach(r => { if (map[r.tournament_id]) map[r.tournament_id].brackets[r.cat_id] = r.data; });
     return ts;
   },
-  async loadOne(id) {
-    const r = (await Q(sb.from('t_tournaments').select('*').eq('id', id)))[0]; if (!r) return null;
-    const t = rowT(r);
-    const own = isOwner(t);
-    const E = await fetchAll(() => sb.from(own ? 't_entries' : 't_entries_pub').select('*').eq('tournament_id', id).order('id'));
-    const B = await fetchAll(() => sb.from('t_brackets').select('*').eq('tournament_id', id).order('cat_id'));
+  async loadOne(id, cached) {
+    // три запроса сразу, а не по очереди (владельца знаем из уже загруженного списка)
+    const own = cached ? isOwner(cached) : false;
+    const [T, E, B] = await Promise.all([
+      Q(sb.from('t_tournaments').select('*').eq('id', id)),
+      fetchAll(() => sb.from(own ? 't_entries' : 't_entries_pub').select('*').eq('tournament_id', id).order('id')),
+      fetchAll(() => sb.from('t_brackets').select('*').eq('tournament_id', id).order('cat_id')),
+    ]);
+    if (!T[0]) return null;
+    const t = rowT(T[0]);
+    if (!cached && isOwner(t)) return this.loadOne(id, t);   // не знали, что это свой турнир — догружаем полные данные
     t.athletes = E.map(rowA); B.forEach(b => t.brackets[b.cat_id] = b.data);
     return t;
   },
@@ -381,7 +409,7 @@ function livePoll(tid, ms = 1500) { if (MODE === 'supa') timers.push(setInterval
 const NM = ['Алдияр', 'Мадияр', 'Аңсар', 'Тәуекел', 'Денис', 'Арман', 'Бейбарыс', 'Арсен', 'Ислам', 'Абылай', 'Бекзат', 'Нұрислам', 'Артур', 'Тимур', 'Даниял', 'Ерасыл', 'Максим', 'Санжар', 'Әли', 'Рамазан'];
 const NF = ['Айлуна', 'Айкөркем', 'Аружан', 'Әйгерім', 'Алина', 'Инабат', 'Томирис', 'Дана', 'Мадина', 'Амина', 'Софья', 'Жансая', 'Айсұлу'];
 const SN = ['Шәкен', 'Серік', 'Алимжан', 'Нұрғұмаров', 'Қасым', 'Имаш', 'Кенесхан', 'Бекмұрат', 'Ахметов', 'Жұмабек', 'Оспан', 'Иванов', 'Сейтқали', 'Төлеген', 'Мұратұлы'];
-const CLUBS = [['Seiken', 'Төлеуханов Әли'], ['Kyokushin Altai', 'Сапаров Е.'], ['Ronin Dojo', 'Ким А.'], ['Berkut', 'Жаксылыков Н.'], ['Samurai', 'Ли В.']];
+const CLUBS = [['Ippon Dojo', 'Ахметов Б.'], ['Kyokushin Altai', 'Сапаров Е.'], ['Ronin Dojo', 'Ким А.'], ['Berkut', 'Жаксылыков Н.'], ['Samurai', 'Ли В.']];
 const rnd = a => a[Math.floor(Math.random() * a.length)];
 function demoAthletes(t, n) {
   const y = +t.date.slice(0, 4);
@@ -410,7 +438,7 @@ function playAll(t, share) {
 }
 function seedDemo() {
   const o = { owner: 'demo', demo: true };
-  const a = newTournament({ ...o, name: 'Кубок Seiken 2027', date: '2027-02-21', place: 'СК «Шығыс», ул. Протозанова 54', status: 'live', fee: '10 000 ₸', about: 'Открытый турнир по каратэ киокушинкай среди детей и юношей. Кумитэ, олимпийская система, две бронзы.' });
+  const a = newTournament({ ...o, name: 'Открытый кубок по каратэ 2027', date: '2027-02-21', place: 'Спорткомплекс, ул. Спортивная 1', status: 'live', fee: '10 000 ₸', about: 'Открытый турнир по каратэ киокушинкай среди детей и юношей. Кумитэ, олимпийская система, две бронзы.' });
   demoAthletes(a, 70); playAll(a, .55);
   const b = newTournament({ ...o, name: 'Зимнее первенство Өскемен', date: '2026-12-06', place: 'Дворец спорта им. Б. Әлімжанова', status: 'done', about: 'Первенство города по киокушинкай.' });
   demoAthletes(b, 50); for (let i = 0; i < 6; i++) playAll(b, 1);
@@ -434,7 +462,15 @@ async function route() {
   try { await Store.ensure(); } catch (e) { app.innerHTML = `<section class="wrap"><h2>Не удалось загрузить данные</h2><p class="muted">${esc(errText(e))}</p><button class="btn" onclick="location.reload()">Обновить</button></section>`; return; }
   if (my !== navId) return;
   let t = p[1] && Store.t(p[1]);
-  if (t && ['admin', 'judge'].includes(p[0]) && isOwner(t) && MODE === 'supa') { t = await Store.refreshT(t.id); if (my !== navId) return; }
+  if (t && ['admin', 'judge'].includes(p[0]) && isOwner(t) && MODE === 'supa') {
+    if (!Store.full.has(t.id)) { t = (await Store.refreshT(t.id, true)) || t; if (my !== navId) return; }   // только первый раз ждём
+    else if (p[0] === 'admin' && pend === 0) {                                                       // потом — тихо в фоне
+      const snap = JSON.stringify([t.athletes, t.brackets]);
+      Store.refreshT(t.id).then(nt => {
+        if (nt && my === navId && JSON.stringify([nt.athletes, nt.brackets]) !== snap && ['people', 'draw', 'results'].includes(p[2]) && !document.activeElement?.matches('input,select,textarea')) route();
+      }).catch(() => { });
+    }
+  }
   window.scrollTo(0, 0); renderNav();
   if (!p.length) return pageHome();
   if (p[0] === 'tournaments') return pageList();
@@ -553,7 +589,7 @@ async function pageAccount() {
   const drawKeys = async () => {
     const ks = await API.myKeys().catch(() => []);
     const status = k => k.revoked_at ? '<span class="muted">отменён</span>'
-      : k.used_by ? `<span style="color:#4ee08a">организатор</span>${k.who ? `<div class="muted" style="font-size:12px">${esc(k.who.full_name)}${k.who.club ? ' · ' + esc(k.who.club) : ''}</div>` : ''}`
+      : k.used_by ? `<span class="green">организатор</span>${k.who ? `<div class="muted" style="font-size:12px">${esc(k.who.full_name)}${k.who.club ? ' · ' + esc(k.who.club) : ''}</div>` : ''}`
       : '<span class="red">свободен</span>';
     $('#keys').innerHTML = ks.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Ключ</th><th>Для кого</th><th>Статус</th><th></th></tr></thead><tbody>${ks.map(k => `<tr data-key="${esc(k.key)}"><td><code>${esc(k.key)}</code></td><td>${esc(k.note)}${k.created_by && k.created_by !== ME.user.id ? `<div class="muted" style="font-size:12px">выдал: ${esc(k.by?.full_name || 'другой организатор')}</div>` : ''}</td><td>${status(k)}</td><td>${k.revoked_at || k.used_by === ME.user.id ? '' : `<button class="btn btn-xs" data-rev>${k.used_by ? 'Забрать права' : 'Отменить'}</button>`}</td></tr>`).join('')}</tbody></table></div>` : '';
     $$('#keys [data-rev]').forEach(b => b.onclick = async () => {
@@ -605,72 +641,56 @@ function pageHome() {
   const liveT = ts.find(t => t.status === 'live');
   let liveSt = null;
   if (liveT) for (const m of mats(liveT)) { const s = Live.get(liveT.id, m); if (s) { liveSt = { ...s, mat: m }; break; } }
-  const demoSt = { mat: 'A', num: 'A-17', aka: { name: 'Шәкен Алдияр', club: 'Seiken' }, shiro: { name: 'Имаш Арсен', club: 'Berkut' }, aw: 1, bw: 0, round: 'ФИНАЛ', cat: 'Мальчики 8–9 лет, до 30 кг', timer: { rem: 58000, run: false } };
   const last = past[0], mt = last ? medalTable(last) : [];
   const tot = ts.reduce((a, t) => { const s = tStats(t); a.ath += s.ath; a.fights += s.fights; a.cats += s.cats; t.athletes.forEach(x => x.club && a.clubs.add(x.club.toLowerCase())); return a; }, { ath: 0, fights: 0, cats: 0, clubs: new Set() });
 
   app.innerHTML = `
-  <div class="hero"><div class="hero-bg"></div>
-    <div class="wrap hero-in">
-      <div>
-        <span class="eyebrow">Турниры по каратэ · ${esc(SITE.city)}</span>
-        <h1>Турниры по каратэ — <em>без бумаги</em> и путаницы.</h1>
-        <p class="lead">Онлайн-заявки от тренеров, автоматические категории, жеребьёвка в один клик, пульт судьи с ноутбука или телефона, табло для зала и итоги сразу на сайте.</p>
-        <div class="row">
-          ${openReg ? `<a class="btn btn-red" href="#/t/${openReg.id}/reg">Подать заявку →</a>` : ''}
-          <a class="btn" href="#/tournaments">Все турниры</a>
-        </div>
-        <p class="muted" style="font-size:14px;margin-top:18px">Организатор — ${esc(SITE.org)}</p>
+  <section class="hero"><div class="wrap hero-in">
+    <div>
+      <p class="eyebrow">Платформа для турниров по каратэ</p>
+      <h1>Турниры по каратэ — просто и без бумаги</h1>
+      <p class="lead">Заявки от тренеров онлайн, категории и жеребьёвка автоматически, судейство и табло в зале, итоги сразу на сайте.</p>
+      <div class="row">
+        ${openReg ? `<a class="btn btn-red" href="#/t/${openReg.id}/reg">Подать заявку</a>` : ''}
+        <a class="btn" href="#/tournaments">Все турниры</a>
       </div>
-      <div id="hero-sb">${sbCard(liveSt || demoSt, liveSt ? '● LIVE' : 'ПРИМЕР')}</div>
     </div>
-  </div>
-  ${last && mt.length ? `<div class="ticker"><div class="ticker-in">${[0, 1].map(() => `<span><b>ИТОГИ</b>${esc(last.name)} · ${fmtDate(last.date)}</span>` + mt.map(c => `<span>${esc(c.club)} &nbsp;🥇${c.g} 🥈${c.s} 🥉${c.b}</span>`).join('')).join('')}</div></div>` : ''}
+    <img class="hero-img" src="karate.jpg" alt="Каратист завязывает чёрный пояс">
+  </div></section>
+  <div class="wrap"><div id="hero-sb">${liveSt ? `<p class="eyebrow">Сейчас на татами</p>${sbCard(liveSt)}` : ''}</div></div>
+  <section><div class="wrap">
+    <h2>Ближайшие турниры</h2>
+    ${up.length ? `<div class="grid">${up.map(tCard).join('')}</div>` : '<p class="muted">Пока нет объявленных турниров.</p>'}
+    ${past.length ? `<h3 class="sub">Прошедшие</h3><div class="grid">${past.map(tCard).join('')}</div>` : ''}
+  </div></section>
+  ${last && mt.length ? `<section><div class="wrap"><h2>Итоги: ${esc(last.name)}</h2><p class="muted">${fmtDate(last.date)} · медальный зачёт</p>
+    <div class="medals">${mt.slice(0, 5).map((c, i) => `<div><span class="muted">${i + 1}</span><b>${esc(c.club)}</b><span>🥇 ${c.g}</span><span>🥈 ${c.s}</span><span>🥉 ${c.b}</span></div>`).join('')}</div></div></section>` : ''}
   <section><div class="wrap">
     <div class="stats">
-      <div class="stat"><b>${ts.length}</b><span>Турниры</span></div>
-      <div class="stat"><b>${tot.ath}</b><span>Участники</span></div>
-      <div class="stat"><b>${tot.fights}</b><span>Бои</span></div>
-      <div class="stat"><b>${tot.clubs.size}</b><span>Клубы</span></div>
-      <div class="stat"><b>${tot.cats}</b><span>Категории</span></div>
+      <div class="stat"><b>${ts.length}</b><span>турниров</span></div>
+      <div class="stat"><b>${tot.ath}</b><span>участников</span></div>
+      <div class="stat"><b>${tot.fights}</b><span>боёв</span></div>
+      <div class="stat"><b>${tot.clubs.size}</b><span>клубов</span></div>
     </div>
   </div></section>
-  <section style="padding-top:0"><div class="wrap">
-    <span class="eyebrow">Календарь</span><h2>Ближайшие турниры</h2>
-    ${up.length ? `<div class="grid">${up.map(tCard).join('')}</div>` : '<p class="muted">Пока нет объявленных турниров.</p>'}
-    ${past.length ? `<h3 style="margin-top:40px">Прошедшие</h3><div class="grid">${past.map(tCard).join('')}</div>` : ''}
-  </div></section>
-  <section id="features" style="background:var(--bg2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)"><div class="wrap">
-    <span class="eyebrow">Весь турнирный день</span><h2>От первой заявки до последней медали</h2>
-    <div class="feat" style="margin-top:28px">
-      <div class="card"><div class="num">01 · ДО ТУРНИРА</div><h3>Подготовка</h3><ul>
-        <li>Тренеры регистрируются и подают заявки онлайн или списком из Excel</li>
-        <li>Категория по полу, возрасту и весу подбирается сама</li>
-        <li>Жеребьёвка в один клик, одноклубники разводятся по сетке</li>
-        <li>Категории распределяются по татами</li></ul></div>
-      <div class="card"><div class="num">02 · В ДЕНЬ ТУРНИРА</div><h3>Проведение</h3><ul>
-        <li>Пульт судьи: ваза-ари, иппон, чуй, таймер</li>
-        <li>Табло для зала на телевизоре или проекторе</li>
-        <li>Счёт боёв онлайн — тренеры и родители видят с телефона</li>
-        <li>Сетки обновляются сами после каждого боя</li></ul></div>
-      <div class="card"><div class="num">03 · ПОСЛЕ</div><h3>Итоги</h3><ul>
-        <li>Призёры каждой категории онлайн</li>
-        <li>Медальный зачёт по клубам</li>
-        <li>Список участников и итоги — в Excel</li>
-        <li>Архив всех турниров на сайте</li></ul></div>
+  <section id="features"><div class="wrap">
+    <h2>Как это работает</h2>
+    <div class="feat">
+      <div><span class="num">1</span><h3>До турнира</h3><p>Тренер регистрируется и подаёт заявку — вручную или списком из Excel. Категория по полу, возрасту и весу подбирается сама.</p></div>
+      <div><span class="num">2</span><h3>В день турнира</h3><p>Жеребьёвка в один клик, пульт судьи на ноутбуке, табло на экране в зале. Счёт виден онлайн с любого телефона.</p></div>
+      <div><span class="num">3</span><h3>После</h3><p>Призёры и медальный зачёт по клубам — сразу на сайте. Итоги можно скачать в Excel или распечатать.</p></div>
     </div>
   </div></section>
   <section><div class="wrap"><div class="cta">
-    <div><h2>Тренер? Зарегистрируйтесь и подавайте заявки онлайн</h2><p style="margin:0;opacity:.85">Вопросы по турнирам — пишите в WhatsApp.</p></div>
-    <div class="row">${ME ? '' : `<a class="btn" style="background:#fff;color:#111;border-color:#fff" href="#/signup">Регистрация тренера</a>`}
-    <a class="btn" style="border-color:#fff" target="_blank" rel="noopener" href="https://wa.me/${SITE.whatsapp}">WhatsApp</a></div>
+    <div><h3>Вы тренер?</h3><p class="muted">Зарегистрируйтесь и подавайте заявки онлайн. Вопросы — в WhatsApp.</p></div>
+    <div class="row">${ME ? '' : `<a class="btn btn-red" href="#/signup">Регистрация тренера</a>`}
+    <a class="btn" target="_blank" rel="noopener" href="https://wa.me/${SITE.whatsapp}">WhatsApp</a></div>
   </div></div></section>`;
   if (liveT) {
-    PAGE.onExt = k => { if (k === 'live') { const m = mats(liveT).find(m => Live.get(liveT.id, m)); $('#hero-sb').innerHTML = m ? sbCard({ ...Live.get(liveT.id, m), mat: m }) : sbCard(demoSt, 'ПРИМЕР'); } };
+    PAGE.onExt = k => { if (k === 'live') { const m = mats(liveT).find(m => Live.get(liveT.id, m)); $('#hero-sb').innerHTML = m ? `<p class="eyebrow">Сейчас на татами</p>${sbCard({ ...Live.get(liveT.id, m), mat: m })}` : ''; } };
     livePoll(liveT.id, 3000); Live.poll(liveT.id).then(ch => ch && PAGE.onExt?.('live'));
     timers.push(setInterval(() => { const m = mats(liveT).find(m => Live.get(liveT.id, m)); const el = $('[data-timer]'); if (m && el) el.textContent = fmtT(tRem(Live.get(liveT.id, m).timer)); }, 250));
   }
-  if (!liveSt) { let r = 58000; timers.push(setInterval(() => { if (liveT && mats(liveT).some(m => Live.get(liveT.id, m))) return; r -= 1000; if (r < 0) r = 90000; const el = $('[data-timer]'); if (el) el.textContent = fmtT(r); }, 1000)); }
 }
 function pageList() {
   const ts = Store.data.tournaments.slice().sort(byDate).reverse();
@@ -714,15 +734,18 @@ async function tabReg(t, el) {
   const own = isOwner(t);
   if (!ME) { sessionStorage.setItem('after', location.hash); el.innerHTML = `<div class="card" style="max-width:620px"><h3>Заявки подают зарегистрированные тренеры</h3><p class="muted">Войдите или зарегистрируйтесь — это займёт минуту. Потом вы сможете подавать и смотреть свои заявки.</p><div class="row"><a class="btn btn-red" href="#/signup">Регистрация тренера</a><a class="btn" href="#/login">Войти</a></div></div>`; return; }
   el.innerHTML = `<div id="regform"></div><div id="regdone"></div><div class="box" style="margin-top:18px"><h3>${own ? 'Мои добавленные спортсмены' : 'Мои заявки на этот турнир'}</h3><div id="mylist" class="muted">Загрузка…</div></div>`;
-  const drawMine = async () => {
-    const mine = await API.myEntries(t.id).catch(() => []);
+  let mine = [];
+  const drawMine = async (fetch = true) => {
+    if (fetch) mine = await API.myEntries(t.id).catch(() => []);
+    if (!$('#mylist')) return;
     const canDel = t.status === 'reg' || own;
     $('#mylist').innerHTML = mine.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Ф.И.О.</th><th>Лет</th><th>Вес</th><th>Категория</th><th></th></tr></thead><tbody>${mine.map(a => { const c = catById(t, a.catId); return `<tr data-id="${a.id}"><td>${esc(a.name)}</td><td>${ageOf(t, a) ?? ''}</td><td>${a.weight}</td><td>${c ? `<span class="cat-pill">${esc(catName(c))}</span>` : '<span class="cat-pill none">нет категории</span>'}</td><td>${canDel ? '<button class="x" title="Отозвать">×</button>' : ''}</td></tr>`; }).join('')}</tbody></table></div>
       <div class="row" style="margin-top:12px"><button class="btn btn-sm" id="printAll">Распечатать заявку</button></div>` : 'Пока пусто.';
     $$('#mylist .x').forEach(b => b.onclick = async () => {
       const id = b.closest('tr').dataset.id, a = mine.find(x => x.id === id);
       if (!confirm(`Отозвать заявку на ${a.name}?`)) return;
-      await safe(API.deleteEntry(t, a)); t.athletes = t.athletes.filter(x => x.id !== id); if (MODE === 'local') LDB.save(); drawMine();
+      t.athletes = t.athletes.filter(x => x.id !== id); mine = mine.filter(x => x.id !== id);
+      bg(() => API.deleteEntry(t, a), t, 'Заявка не отозвана'); drawMine(false);
     });
     if ($('#printAll')) $('#printAll').onclick = () => printApp(t, ME.profile.club, ME.profile.full_name, mine);
   };
@@ -790,7 +813,7 @@ async function tabReg(t, el) {
       <div class="row"><button class="btn btn-red" id="print">Распечатать эту заявку</button><button class="btn" id="more">Добавить ещё</button></div>`;
     $('#print').onclick = () => printApp(t, club, coach, added);
     $('#more').onclick = () => tabReg(t, el);
-    drawMine();
+    mine.push(...added); drawMine(false);
   };
 }
 function printApp(t, club, coach, list) {
@@ -928,11 +951,12 @@ function admMain(t, el) {
     e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
     Object.assign(t, d, { mats: Math.min(4, Math.max(1, +d.mats || 1)), duration: +d.duration || 90, ext: +d.ext || 0 });
     t.categories.forEach(c => { if (!mats(t).includes(c.mat)) c.mat = 'A'; });
-    await safe(API.saveMeta(t), 'Не сохранилось'); pageAdmin(t, 'main'); $('#saved').textContent = 'Сохранено ✓';
+    bg(() => API.saveMeta(t), t); pageAdmin(t, 'main');
   };
   $('#del').onclick = async () => {
     if (!confirm(`Удалить турнир «${t.name}» со всеми заявками и сетками? Это нельзя отменить.`)) return;
-    await safe(API.deleteT(t)); if (MODE === 'supa') Store.data.tournaments = Store.data.tournaments.filter(x => x.id !== t.id); location.hash = '#/admin';
+    if (MODE === 'supa') Store.data.tournaments = Store.data.tournaments.filter(x => x.id !== t.id);
+    bg(() => API.deleteT(t), null, 'Турнир не удалён'); location.hash = '#/admin';
   };
 }
 function admCats(t, el) {
@@ -949,25 +973,25 @@ function admCats(t, el) {
         <td><select data-f="mat">${mats(t).map(m => `<option ${c.mat === m ? 'selected' : ''}>${m}</option>`).join('')}</select></td>
         <td>${catAth(t, c.id).length}</td><td><button class="x" title="Удалить">×</button></td></tr>`).join('')}
       </tbody></table></div></div>`;
-    const save = () => safe(API.saveMeta(t), 'Не сохранилось');
+    const save = () => bg(() => API.saveMeta(t), t);
     $$('tbody tr', el).forEach(tr => {
       const c = catById(t, tr.dataset.id);
-      tr.onchange = async e => { const k = e.target.dataset.f, v = e.target.value; c[k] = k === 'g' || k === 'mat' ? v : v === '' ? null : +v; await save(); draw(); };
+      tr.onchange = async e => { const k = e.target.dataset.f, v = e.target.value; c[k] = k === 'g' || k === 'mat' ? v : v === '' ? null : +v; draw(); save(); };
       tr.querySelector('.x').onclick = async () => {
         if (catAth(t, c.id).length && !confirm('В категории есть участники. Удалить?')) return;
         t.categories = t.categories.filter(x => x !== c);
         const moved = catAth(t, c.id); moved.forEach(a => a.catId = null);
-        await save(); await safe(API.saveEntries(t, moved));
-        if (t.brackets[c.id]) { delete t.brackets[c.id]; await safe(API.saveAllBrackets(t)); }
+        const hadBr = !!t.brackets[c.id]; delete t.brackets[c.id];
         draw();
+        bg(async () => { await API.saveMeta(t); await API.saveEntries(t, moved); if (hadBr) await API.saveAllBrackets(t); }, t);
       };
     });
-    $('#addc').onclick = async () => { t.categories.push({ id: uid(), g: 'M', a1: 8, a2: 9, w1: null, w2: 30, mat: 'A' }); await save(); draw(); };
-    $('#std').onclick = async () => { if (!confirm('Добавить стандартную сетку категорий (дети, юноши, взрослые)? Существующие останутся.')) return; t.categories.push(...defaultCats()); await save(); draw(); };
-    $('#empty').onclick = async () => { t.categories = t.categories.filter(c => catAth(t, c.id).length); await save(); draw(); };
+    $('#addc').onclick = async () => { t.categories.push({ id: uid(), g: 'M', a1: 8, a2: 9, w1: null, w2: 30, mat: 'A' }); draw(); save(); };
+    $('#std').onclick = async () => { if (!confirm('Добавить стандартную сетку категорий (дети, юноши, взрослые)? Существующие останутся.')) return; t.categories.push(...defaultCats()); draw(); save(); };
+    $('#empty').onclick = async () => { t.categories = t.categories.filter(c => catAth(t, c.id).length); draw(); save(); };
     $('#reassign').onclick = async () => {
       const changed = t.athletes.filter(a => { const n = findCat(t, a); if (n !== a.catId) { a.catId = n; return true; } return false; });
-      await safe(API.saveEntries(t, changed)); draw(); alert(`Готово. Изменено: ${changed.length}. Если жеребьёвка уже была — проведите её заново.`);
+      draw(); bg(() => API.saveEntries(t, changed), t); alert(`Готово. Изменено: ${changed.length}. Если жеребьёвка уже была — проведите её заново.`);
     };
   };
   draw();
@@ -988,8 +1012,8 @@ function admPeople(t, el) {
       </tbody></table></div></div>`;
     $$('tbody tr', el).forEach(tr => {
       const a = athlete(t, tr.dataset.id);
-      tr.onchange = async e => { if (e.target.dataset.f === 'weight') { a.weight = parseFloat(e.target.value); a.catId = findCat(t, a); } else a.catId = e.target.value || null; await safe(API.saveEntries(t, [a])); draw(); };
-      tr.querySelector('.x').onclick = async () => { if (!confirm(`Удалить ${a.name}?`)) return; t.athletes = t.athletes.filter(x => x !== a); await safe(API.deleteEntry(t, a)); draw(); };
+      tr.onchange = async e => { if (e.target.dataset.f === 'weight') { a.weight = parseFloat(e.target.value); a.catId = findCat(t, a); } else a.catId = e.target.value || null; draw(); bg(() => API.saveEntries(t, [a]), t); };
+      tr.querySelector('.x').onclick = async () => { if (!confirm(`Удалить ${a.name}?`)) return; t.athletes = t.athletes.filter(x => x !== a); draw(); bg(() => API.deleteEntry(t, a), t, 'Участник не удалён'); };
     });
     $('#csv').onclick = () => download(`Участники — ${t.name}.csv`, csv([['Ф.И.О.', 'Дата рождения', 'Лет', 'Пол', 'Вес', 'Кю', 'Клуб', 'Тренер', 'Категория'], ...list.map(a => [a.name, fmtDate(a.birth), ageOf(t, a), a.gender === 'F' ? 'Ж' : 'М', a.weight, a.kyu, a.club, a.coach, catById(t, a.catId) ? catName(catById(t, a.catId)) : ''])]), 'text/csv');
   };
@@ -1004,7 +1028,7 @@ function admDraw(t, el) {
     <p class="muted" style="font-size:14px">Нажмите на бой в сетке, чтобы вручную записать победителя или отменить результат.</p><div id="bt"></div>`;
   $('#drawAll').onclick = async () => {
     if (played && !confirm('Уже есть проведённые бои. Новая жеребьёвка сотрёт все результаты. Продолжить?')) return;
-    drawAll(t); await safe(API.saveAllBrackets(t), 'Сетки не сохранились'); admDraw(t, el);
+    drawAll(t); admDraw(t, el); bg(() => API.saveAllBrackets(t), t, 'Сетки не сохранились');
   };
   tabBrackets(t, $('#bt'), true);
 }
@@ -1017,7 +1041,7 @@ function adminMatch(t, c, r, k, done) {
   const close = () => { md.hidden = true; md.innerHTML = ''; };
   md.onclick = e => { if (e.target === md) close(); };
   $('#cl').onclick = close;
-  if (m.w) $('#undo').onclick = async () => { if (!undoResult(t.brackets[c.id], r, k)) alert('Сначала отмените результат следующего боя.'); else await safe(API.saveBracket(t, c.id)); close(); done(); };
+  if (m.w) $('#undo').onclick = async () => { if (!undoResult(t.brackets[c.id], r, k)) alert('Сначала отмените результат следующего боя.'); else bg(() => API.saveBracket(t, c.id), t); close(); done(); };
   else {
     $('#wa').onclick = async () => { close(); await setResult(t, c.id, r, k, 'a', { aw: 0, bw: 0, how: 'manual' }); done(); };
     $('#wb').onclick = async () => { close(); await setResult(t, c.id, r, k, 'b', { aw: 0, bw: 0, how: 'manual' }); done(); };
@@ -1076,7 +1100,7 @@ async function pageJudge(t0, mat) {
     app.innerHTML = `<div class="wrap"><div class="judge"><div>
       <div class="jtop"><div><a class="muted" href="#/admin/${t.id}/mats">← ${esc(t.name)}</a><h2 style="font-size:26px;margin:4px 0 0">Пульт судьи · Татами ${mat}</h2></div>
         <div class="row">${mats(t).map(x => `<a class="btn btn-xs ${x === mat ? 'btn-red' : ''}" href="#/judge/${t.id}/${x}">${x}</a>`).join('')}<a class="btn btn-sm" href="#/tablo/${t.id}/${mat}" target="_blank">Открыть табло ↗</a></div></div>
-      ${st ? `<div class="muted" style="margin-bottom:10px"><b style="color:#fff">${esc(st.num)}</b> · ${esc(st.cat)} · ${esc(st.round)}</div>
+      ${st ? `<div class="muted" style="margin-bottom:10px"><b class="ink">${esc(st.num)}</b> · ${esc(st.cat)} · ${esc(st.round)}</div>
       <div class="jboard">${side('a', 'АКА')}
         <div class="jmid"><div class="jtime" id="jt">${fmtT(tRem(st.timer))}</div>
           <button class="btn ${st.timer.run ? '' : 'btn-red'}" data-a="toggle" ${st.winner ? 'disabled' : ''}>${st.timer.run ? '❚❚ Стоп' : '▶ Старт'}</button>
@@ -1135,11 +1159,13 @@ function pageTablo(t, mat) {
 }
 
 /* ============================================================ */
-$('#brand').textContent = SITE.brand;
-$('#ftr-org').textContent = `${SITE.org} · ${SITE.city}`;
 $('#ftr-wa').href = `https://wa.me/${SITE.whatsapp}`;
 (async () => {
-  try { ME = await API.me(); } catch (e) { ME = null; }
+  // вход и список турниров грузятся одновременно
+  await Promise.all([
+    API.me().then(m => ME = m).catch(() => ME = null),
+    Store.ensure().catch(() => { }),
+  ]);
   if (sb) sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT') { ME = null; renderNav(); } });
   route();
 })();
