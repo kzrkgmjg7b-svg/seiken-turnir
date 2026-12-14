@@ -118,6 +118,8 @@ function errText(e) {
   if (/at least 6/i.test(m)) return 'Пароль — минимум 6 символов';
   if (/not confirmed/i.test(m)) return 'E-mail ещё не подтверждён — откройте письмо от Supabase';
   if (/rate limit|too many/i.test(m)) return 'Слишком много попыток, подождите немного';
+  if (/bucket not found|column .*photo|photo.*column/i.test(m)) return 'фото ещё не включено — запустите в Supabase файл turnir-обновление-фото.sql';
+  if (/exceeded the maximum allowed size|payload too large/i.test(m)) return 'фото слишком большое';
   if (/row-level security|permission denied/i.test(m)) return 'Нет прав на это действие';
   if (/t_revoke_key/i.test(m)) return 'В базе нет функции отмены ключей: запустите файл turnir-обновление-ключи.sql в Supabase (SQL Editor)';
   if (/does not exist|Could not find the table|schema cache/i.test(m)) return 'База ещё не настроена: запустите файл turnir-setup.sql в Supabase (SQL Editor)';
@@ -291,7 +293,7 @@ const Store = {
 const sb = MODE === 'supa' ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_KEY, { auth: { storageKey: 'seiken-turnir-auth', persistSession: true } }) : null;
 const Q = async p => { const { data, error } = await p; if (error) throw error; return data; };
 async function fetchAll(make) { let out = [], from = 0; for (; ;) { const d = await Q(make().range(from, from + 999)); out = out.concat(d); if (d.length < 1000) return out; from += 1000; } }
-const tRow = t => ({ id: t.id, owner: t.owner, name: t.name, date: t.date || null, city: t.city || '', place: t.place || '', deadline: t.deadline || null, fee: t.fee || '', status: t.status, mats: t.mats, duration: t.duration, ext: t.ext, about: t.about || '', categories: t.categories });
+const tRow = t => ({ id: t.id, owner: t.owner, name: t.name, date: t.date || null, city: t.city || '', place: t.place || '', deadline: t.deadline || null, fee: t.fee || '', status: t.status, mats: t.mats, duration: t.duration, ext: t.ext, about: t.about || '', categories: t.categories, ...(t.photo !== undefined ? { photo: t.photo || '' } : {}) });
 const rowT = r => ({ ...r, date: r.date || '', deadline: r.deadline || '', categories: r.categories || [], athletes: [], brackets: {} });
 const aRow = (t, a) => { const r = { id: a.id, tournament_id: t.id, name: a.name, birth: a.birth || null, gender: a.gender, weight: a.weight, kyu: a.kyu || '', club: a.club || '', coach_name: a.coach || '', cat_id: a.catId || null, app_id: a.app || null }; if (a.coachId) r.coach_id = a.coachId; return r; };
 const rowA = r => ({ id: r.id, name: r.name, birth: r.birth || '', age: r.age, gender: r.gender, weight: +r.weight, kyu: r.kyu, club: r.club, coach: r.coach_name, catId: r.cat_id, app: r.app_id, coachId: r.coach_id, at: r.created_at });
@@ -325,6 +327,13 @@ const SupaAPI = {
   },
   createT: t => Q(sb.from('t_tournaments').insert(tRow(t))),
   saveMeta: t => Q(sb.from('t_tournaments').update(tRow(t)).eq('id', t.id)),
+  uploadPhoto: async (t, blob) => {
+    const path = `/.jpg`;
+    const { error } = await sb.storage.from('t-photos').upload(path, blob, { contentType: 'image/jpeg', cacheControl: '31536000' });
+    if (error) throw error;
+    return sb.storage.from('t-photos').getPublicUrl(path).data.publicUrl;
+  },
+  removePhoto: async url => { const m = String(url || '').match(/\/t-photos\/(.+)$/); if (m) await sb.storage.from('t-photos').remove([decodeURIComponent(m[1])]); },
   deleteT: t => Q(sb.from('t_tournaments').delete().eq('id', t.id)),
   addEntries: (t, list) => Q(sb.from('t_entries').insert(list.map(a => aRow(t, a)))),
   saveEntries: (t, list) => list.length ? Q(sb.from('t_entries').upsert(list.map(a => aRow(t, a)))) : null,
@@ -388,6 +397,8 @@ const LocalAPI = {
   async loadOne(id) { LDB.ld(); return LDB.data.tournaments.find(t => t.id === id) || null; },
   async createT(t) { LDB.data.tournaments.push(t); LDB.save(); },
   saveMeta: localDone,
+  uploadPhoto: async (t, blob) => new Promise(ok => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(blob); }),
+  removePhoto: async () => { },
   async deleteT(t) { const a = LDB.data.tournaments, i = a.findIndex(x => x.id === t.id); if (i >= 0) a.splice(i, 1); LDB.save(); },
   async addEntries(t, list) { LDB.save(); },
   saveEntries: localDone,
@@ -669,7 +680,8 @@ async function pageAccount() {
    ============================================================ */
 function tCard(t) {
   const s = tStats(t);
-  return `<a class="card tcard" href="#/t/${t.id}">
+  return `<a class="card tcard${t.photo ? ' has-ph' : ''}" href="#/t/${t.id}">
+    ${t.photo ? `<div class="tcard-ph"><img src="${esc(t.photo)}" alt="" loading="lazy"></div>` : ''}
     <div class="row" style="justify-content:space-between"><span class="badge ${t.status}">${STATUS[t.status]}</span><span class="muted">${fmtDate(t.date)}</span></div>
     <h3>${esc(t.name)}</h3>
     <div class="muted">${esc(t.city)}${t.place ? ' · ' + esc(t.place) : ''}</div>
@@ -774,7 +786,7 @@ function pageT(t, tab) {
 }
 function tabInfo(t, el) {
   const s = tStats(t);
-  el.innerHTML = `<div class="stats" style="margin-bottom:24px">
+  el.innerHTML = `${t.photo ? `<div class="t-cover"><img src="${esc(t.photo)}" alt="${esc(t.name)}"></div>` : ''}<div class="stats" style="margin-bottom:24px">
     <div class="stat"><b>${s.ath}</b><span>Участники</span></div><div class="stat"><b>${s.clubs}</b><span>Клубы</span></div>
     <div class="stat"><b>${s.cats}</b><span>Категории</span></div><div class="stat"><b>${s.fights}</b><span>Проведено боёв</span></div></div>
   <div class="fgrid">
@@ -1024,15 +1036,58 @@ function pageAdmin(t, tab) {
   const el = $('#tab');
   ({ main: admMain, cats: admCats, people: admPeople, draw: admDraw, mats: admMats, results: tabResults }[tab] || admMain)(t, el);
 }
+// уменьшает фото до 1600px по длинной стороне и сжимает в JPEG — быстро грузится даже с телефона
+function shrinkImage(file, max = 1600, q = 0.82) {
+  return new Promise((ok, no) => {
+    if (!/^image\//.test(file.type)) return no(new Error('Это не картинка. Выберите фото в формате JPG, PNG или WEBP.'));
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const k = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url); c.toBlob(b => b ? ok(b) : no(new Error('Не удалось обработать фото.')), 'image/jpeg', q);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); no(new Error('Не удалось открыть фото. Попробуйте другой файл (JPG или PNG).')); };
+    img.src = url;
+  });
+}
+function photoBox(t) {
+  return `<div class="box"><h3>Фото турнира</h3>
+    <p class="muted" style="font-size:14px;margin-top:-4px">Афиша или фото зала — будет видно в карточке турнира и на его странице. Лучше горизонтальное.</p>
+    <div class="photo-edit">${t.photo ? `<img src="${esc(t.photo)}" alt="">` : `<div class="photo-empty">Фото пока нет</div>`}</div>
+    <div class="row" style="margin-top:12px">
+      <label class="btn btn-sm ${t.photo ? '' : 'btn-red'}" style="margin:0;cursor:pointer">${t.photo ? 'Заменить фото' : '+ Загрузить фото'}<input type="file" id="phFile" accept="image/*" hidden></label>
+      ${t.photo ? '<button type="button" class="btn btn-sm btn-ghost" id="phDel">Убрать фото</button>' : ''}<span id="phMsg" class="muted" style="font-size:14px"></span></div></div>`;
+}
+function bindPhoto(t, redraw) {
+  const msg = s => { if ($('#phMsg')) $('#phMsg').textContent = s; };
+  $('#phFile').onchange = async e => {
+    const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+    msg('Загружаю…'); $('#phFile').closest('label').classList.add('dis');
+    try {
+      const blob = await shrinkImage(file);
+      const old = t.photo, url = await API.uploadPhoto(t, blob);
+      t.photo = url; await API.saveMeta(t);
+      if (old && old !== url) API.removePhoto(old).catch(() => { });
+      redraw();
+    } catch (err) { msg('Фото не загружено: ' + errText(err)); $('#phFile')?.closest('label').classList.remove('dis'); }
+  };
+  if ($('#phDel')) $('#phDel').onclick = () => {
+    if (!confirm('Убрать фото турнира?')) return;
+    const old = t.photo; t.photo = '';
+    bg(async () => { await API.saveMeta(t); await API.removePhoto(old); }, t, 'Фото не удалено'); redraw();
+  };
+}
 function admMain(t, el) {
   const f = (k, l, type = 'text', extra = '') => `<div><label>${l}</label><input name="${k}" type="${type}" value="${esc(t[k])}" ${extra}></div>`;
-  el.innerHTML = `<form id="mf"><div class="box"><h3>Турнир</h3><div class="fgrid">
+  el.innerHTML = `${photoBox(t)}<form id="mf"><div class="box"><h3>Турнир</h3><div class="fgrid">
     ${f('name', 'Название')}${f('date', 'Дата', 'date')}${f('city', 'Город')}${f('place', 'Место проведения')}${f('deadline', 'Заявки до', 'date')}${f('fee', 'Стартовый взнос')}
     <div><label>Статус</label><select name="status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${t.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
     ${f('mats', 'Количество татами (1–4)', 'number', 'min=1 max=4')}${f('duration', 'Время боя, сек', 'number', 'min=30 step=15')}${f('ext', 'Доп. время, сек', 'number', 'min=0 step=15')}
     </div><p class="muted" style="font-size:14px;margin:12px 0 0">Статус «Регистрация открыта» — тренеры могут подавать и отзывать заявки. В остальных статусах заявки закрыты.</p>
     <div style="margin-top:14px"><label>Описание / положение</label><textarea name="about">${esc(t.about)}</textarea></div></div>
     <div class="row"><button class="btn btn-red">Сохранить</button><span id="saved" class="muted"></span><span style="flex:1"></span><button type="button" class="btn btn-sm btn-ghost" id="del">Удалить турнир</button></div></form>`;
+  bindPhoto(t, () => pageAdmin(t, 'main'));
   $('#mf').onsubmit = async e => {
     e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
     Object.assign(t, d, { mats: Math.min(4, Math.max(1, +d.mats || 1)), duration: +d.duration || 90, ext: +d.ext || 0 });
