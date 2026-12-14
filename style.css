@@ -244,3 +244,39 @@ body.tablo #saving{display:none}
 .xl-steps{margin:0 0 14px;padding-left:20px;color:var(--mut);line-height:1.7}
 .xl-box label.btn{cursor:pointer}
 .tbl select[data-f=gender]{min-width:64px}
+
+/* ============================================================
+   Тёмные акценты: шапка, первый экран, полоса цифр, блок тренера, подвал
+   ============================================================ */
+:root{--ink:#111113;--ink2:#1c1c1f;--ink-line:#2a2a2e;--ink-mut:#9a9aa2}
+.hdr{background:rgba(17,17,19,.96);border-bottom:1px solid var(--ink-line);--jj-b:#fff}
+.hdr .wm{color:#fff}.hdr .logo small{color:var(--ink-mut)}
+.nav a:not(.btn){color:var(--ink-mut)} .nav a:not(.btn):hover{color:#fff}
+.hdr .btn:not(.btn-red){background:transparent;color:#fff;border-color:#3a3a40}
+.hdr .btn:not(.btn-red):hover{border-color:#fff}
+
+.hero{background:var(--ink);color:#fff;padding:72px 0 80px;position:relative;overflow:hidden}
+.hero::before{content:"";position:absolute;inset:0;background:radial-gradient(60% 80% at 80% 50%,rgba(200,32,43,.16),transparent 70%);pointer-events:none}
+.hero .wrap{position:relative}
+.hero .eyebrow{color:var(--ink-mut);letter-spacing:.08em;text-transform:uppercase;font-size:12px}
+.hero .eyebrow::before{content:"";display:inline-block;width:22px;height:2px;background:var(--red);vertical-align:middle;margin-right:10px}
+.hero .lead{color:#b9b9c0}
+.hero .btn:not(.btn-red){background:transparent;color:#fff;border-color:#45454c}
+.hero .btn:not(.btn-red):hover{border-color:#fff}
+.hero-img{box-shadow:0 30px 60px -20px rgba(0,0,0,.6);border:1px solid var(--ink-line)}
+#hero-sb:not(:empty){padding-top:32px}
+@media(max-width:860px){.hero{padding:40px 0 48px}}
+
+.band{background:var(--ink);color:#fff;padding:44px 0}
+.band .stats{border:0;padding:0}
+.band .stat b{color:#fff}.band .stat span{color:var(--ink-mut)}
+.band .stat{border-left:2px solid var(--red);padding-left:16px}
+
+.cta{background:var(--ink);border-color:var(--ink);color:#fff}
+.cta .muted{color:var(--ink-mut)}
+.cta .btn:not(.btn-red){background:transparent;color:#fff;border-color:#45454c}
+
+.ftr{background:var(--ink);color:var(--ink-mut);border-top:0;margin-top:56px;padding:40px 0;--jj-b:#fff}
+.ftr .wm,.ftr b{color:#fff}.ftr .logo small{color:var(--ink-mut)}
+.ftr-links a:hover{color:#fff}
+.feat .num{background:var(--ink);color:#fff;border:0;font-weight:600}

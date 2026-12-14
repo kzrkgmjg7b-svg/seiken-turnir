@@ -722,7 +722,7 @@ function pageHome() {
   </div></section>
   ${last && mt.length ? `<section><div class="wrap"><h2>Итоги: ${esc(last.name)}</h2><p class="muted">${fmtDate(last.date)} · медальный зачёт</p>
     <div class="medals">${mt.slice(0, 5).map((c, i) => `<div><span class="muted">${i + 1}</span><b>${esc(c.club)}</b><span>🥇 ${c.g}</span><span>🥈 ${c.s}</span><span>🥉 ${c.b}</span></div>`).join('')}</div></div></section>` : ''}
-  <section><div class="wrap">
+  <section class="band"><div class="wrap">
     <div class="stats">
       <div class="stat"><b>${ts.length}</b><span>турниров</span></div>
       <div class="stat"><b>${tot.ath}</b><span>участников</span></div>
