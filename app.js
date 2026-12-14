@@ -380,7 +380,7 @@ const SupaAPI = {
   createT: t => safeRow(t, r => sb.from('t_tournaments').insert(r)),
   saveMeta: t => safeRow(t, r => sb.from('t_tournaments').update(r).eq('id', t.id)),
   uploadPhoto: async (t, blob) => {
-    const path = `/.jpg`;
+    const path = `${t.id}/${uid()}.jpg`;
     const { error } = await sb.storage.from('t-photos').upload(path, blob, { contentType: 'image/jpeg', cacheControl: '31536000' });
     if (error) throw error;
     return sb.storage.from('t-photos').getPublicUrl(path).data.publicUrl;
@@ -1470,63 +1470,191 @@ function pageScreen(t) {
 }
 
 /* ---------- Дипломы ---------- */
-function admDiplomas(t, el) {
-  const KEYD = 'dipl:' + t.id;
-  const cfg = Object.assign({ title: 'ДИПЛОМ', judge: '', secretary: '', places: '123', style: 'red' }, JSON.parse(localStorage.getItem(KEYD) || '{}'));
-  const cs = sortCats(t.categories).filter(c => podium(t.brackets?.[c.id]));
-  const winners = c => { const p = podium(t.brackets[c.id]); return [[p.gold, 1], [p.silver, 2], ...p.bronze.map(b => [b, 3])].filter(([id]) => athlete(t, id)).map(([id, n]) => ({ a: athlete(t, id), n, c })); };
-  if (!cs.length) { el.innerHTML = `<div class="card"><p class="muted" style="margin:0">Дипломы появятся, когда в категориях будут определены призёры (проведён финал).</p></div>`; return; }
-  el.innerHTML = `<div class="box"><h3>Оформление</h3><div class="fgrid">
-      <div><label>Заголовок</label><input id="d_title" value="${esc(cfg.title)}"></div>
-      <div><label>Цвет рамки</label><select id="d_style"><option value="red" ${cfg.style === 'red' ? 'selected' : ''}>Красный</option><option value="gold" ${cfg.style === 'gold' ? 'selected' : ''}>Золотой</option><option value="dark" ${cfg.style === 'dark' ? 'selected' : ''}>Чёрный</option></select></div>
-      <div><label>Главный судья (Ф.И.О.)</label><input id="d_judge" value="${esc(cfg.judge)}" placeholder="Иванов И.И."></div>
-      <div><label>Главный секретарь (Ф.И.О.)</label><input id="d_secretary" value="${esc(cfg.secretary)}" placeholder="Петрова А.А."></div>
-      <div><label>Какие места</label><select id="d_places"><option value="123" ${cfg.places === '123' ? 'selected' : ''}>1, 2 и 3 места</option><option value="1" ${cfg.places === '1' ? 'selected' : ''}>Только 1 место</option><option value="12" ${cfg.places === '12' ? 'selected' : ''}>1 и 2 места</option></select></div>
-    </div></div>
-    <div class="box"><div class="row" style="justify-content:space-between;margin-bottom:10px"><h3 style="margin:0">Категории с призёрами · ${cs.length}</h3>
-      <div class="row"><button class="btn btn-sm btn-ghost" id="dall">Выбрать все</button><button class="btn btn-sm btn-ghost" id="dnone">Снять все</button><button class="btn btn-red" id="dprint">Распечатать дипломы</button></div></div>
-      <div class="dlist">${cs.map(c => `<label class="dcat"><input type="checkbox" value="${c.id}" checked><div><b>${esc(catName(c))}</b><div class="muted" style="font-size:13px">${winners(c).map(w => `${w.n}. ${esc(w.a.name)}`).join(' · ')}</div></div></label>`).join('')}</div>
-      <p class="muted" style="font-size:14px;margin:12px 0 0">Каждый диплом — отдельный лист А4 (альбомный). В окне печати выберите принтер или «Сохранить как PDF».</p></div>`;
-  const saveCfg = () => { ['title', 'judge', 'secretary', 'places', 'style'].forEach(k => cfg[k] = $('#d_' + k).value); localStorage.setItem(KEYD, JSON.stringify(cfg)); };
-  $$('[id^=d_]', el).forEach(i => i.onchange = saveCfg);
-  $('#dall').onclick = () => $$('.dcat input', el).forEach(i => i.checked = true);
-  $('#dnone').onclick = () => $$('.dcat input', el).forEach(i => i.checked = false);
-  $('#dprint').onclick = () => {
-    saveCfg();
-    const ids = $$('.dcat input:checked', el).map(i => i.value);
-    const list = cs.filter(c => ids.includes(c.id)).flatMap(winners).filter(w => cfg.places.includes(String(w.n)));
-    if (!list.length) return alert('Выберите хотя бы одну категорию.');
-    printDiplomas(t, list, cfg);
-  };
+const DIP_DEF = { design: 'red', orient: 'land', title: 'ДИПЛОМ', award: 'награждается', judge: '', secretary: '', showClub: true, showCoach: true, showCat: true, showSig: true, showTitle: true, bg: '', printBg: true, top: 34, color: '#1a1a1a', printed: {} };
+const DIP_DESIGNS = [['red', 'Классика', 'красная рамка'], ['gold', 'Золото', 'золотая рамка, кремовый фон'], ['modern', 'Модерн', 'тёмная полоса с местом'], ['custom', 'Свой бланк', 'загрузите картинку бланка']];
+const MEDAL = { 1: '#d4a531', 2: '#a7adb5', 3: '#b9824f' }, ROMAN = { 1: 'I', 2: 'II', 3: 'III' };
+const Dipl = {
+  get(t) {
+    const live = Live.get(t.id, 'DIPL');
+    let old = {}; try { old = JSON.parse(localStorage.getItem('dipl:' + t.id) || '{}'); } catch (e) { }
+    if (old.style && !old.design) old.design = old.style;
+    const c = Object.assign({}, DIP_DEF, old, live || {}); c.printed = { ...(c.printed || {}) }; delete c.ts; return c;
+  },
+  set(t, c) { const v = JSON.parse(JSON.stringify(c)); Live.set(t.id, 'DIPL', v); try { localStorage.setItem('dipl:' + t.id, JSON.stringify({ ...v, bg: v.bg && v.bg.startsWith('data:') ? '' : v.bg })); } catch (e) { } },
+};
+function dipWinners(t) {
+  return sortCats(t.categories).filter(c => podium(t.brackets?.[c.id])).flatMap(c => {
+    const p = podium(t.brackets[c.id]);
+    return [[p.gold, 1], [p.silver, 2], ...p.bronze.map(b => [b, 3])].filter(([id]) => athlete(t, id)).map(([id, n]) => ({ a: athlete(t, id), n, c, key: id + ':' + c.id }));
+  });
+}
+function dipCSS(cfg) {
+  const land = cfg.orient !== 'port', W = land ? 297 : 210, H = land ? 210 : 297, k = land ? 1 : .82;
+  const col = { red: '#c8202b', gold: '#b08a3e', modern: '#c8202b' }[cfg.design] || '#c8202b';
+  return `@page{size:A4 ${land ? 'landscape' : 'portrait'};margin:0}*{box-sizing:border-box}html,body{margin:0}body{font-family:Inter,Arial,sans-serif;color:#1a1a1a;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .p{width:${W}mm;height:${H}mm;page-break-after:always;position:relative;overflow:hidden;background:#fff}
+  .medal{width:${16 * k}mm;height:${16 * k}mm;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:${15 * k}pt;font-weight:900;box-shadow:inset 0 0 0 1.2mm rgba(255,255,255,.35)}
+  .org{font-size:${12 * k}pt;letter-spacing:.2em;text-transform:uppercase;color:#777;font-weight:600}
+  h1{font-family:'Playfair Display',Georgia,serif;font-size:${60 * k}pt;letter-spacing:.12em;margin:5mm 0 2mm;color:${col};line-height:1}
+  .place{display:inline-flex;align-items:center;gap:5mm;font-size:${21 * k}pt;font-weight:800;margin:3mm 0 6mm}
+  .aw{font-size:${13 * k}pt;color:#666;font-style:italic}.nm{font-size:${34 * k}pt;font-weight:900;margin:3mm 0 2mm;line-height:1.1}.cl{font-size:${13 * k}pt;color:#555}
+  .cat{font-size:${14 * k}pt;margin-top:5mm}
+  .sig{position:absolute;bottom:16mm;left:24mm;right:24mm;display:flex;justify-content:space-between;gap:10mm;font-size:${10.5 * k}pt;color:#444}
+  .ln{display:inline-block;width:${land ? 42 : 30}mm;border-bottom:.3mm solid #444;margin:0 3mm}
+  .dt{position:absolute;top:15mm;right:24mm;font-size:${10.5 * k}pt;color:#888}
+  .f{position:absolute;inset:11mm;border:2.4mm solid ${col};display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:14mm 20mm 26mm}
+  .f::before{content:'';position:absolute;inset:2.4mm;border:.5mm solid ${col}}
+  .d-gold{background:#fffaf0}.d-gold .f{border-width:1mm;border-style:double;border-width:3mm}
+  .d-gold .f::after{content:'';position:absolute;inset:6mm;border:.3mm solid ${col};opacity:.6}
+  .d-gold .crn{position:absolute;width:16mm;height:16mm;border:1mm solid ${col}}
+  .d-gold .crn.a{top:4mm;left:4mm;border-right:0;border-bottom:0}.d-gold .crn.b{top:4mm;right:4mm;border-left:0;border-bottom:0}.d-gold .crn.c{bottom:4mm;left:4mm;border-right:0;border-top:0}.d-gold .crn.d{bottom:4mm;right:4mm;border-left:0;border-top:0}
+  .d-modern{display:flex;${land ? '' : 'flex-direction:column;'}}
+  .d-modern aside{background:#111113;color:#fff;${land ? 'width:78mm;height:100%;' : 'height:70mm;width:100%;'}display:flex;${land ? 'flex-direction:column;' : ''}align-items:center;justify-content:center;gap:6mm;position:relative}
+  .d-modern aside::after{content:'';position:absolute;${land ? 'right:0;top:0;bottom:0;width:2.5mm' : 'left:0;right:0;bottom:0;height:2.5mm'};background:${col}}
+  .d-modern .big{font:900 ${land ? 90 : 64}pt Inter,sans-serif;line-height:.9}.d-modern .bl{letter-spacing:.3em;font-weight:700;font-size:13pt;color:#bbb}
+  .d-modern aside svg{width:${land ? 24 : 18}mm;height:${land ? 24 : 18}mm}
+  .d-modern main{flex:1;position:relative;display:flex;flex-direction:column;justify-content:center;padding:16mm 22mm 30mm}
+  .d-modern h1{color:#111113;font-family:Inter,sans-serif;font-weight:900;letter-spacing:.06em}
+  .d-modern .sig{left:22mm;right:22mm}.d-modern .dt{right:22mm}
+  .d-custom{background-size:100% 100%;background-repeat:no-repeat}
+  .d-custom .tx{position:absolute;left:12%;right:12%;text-align:center;color:${cfg.color}}
+  .d-custom .tx .aw,.d-custom .tx .cl,.d-custom .tx .cat{color:inherit;opacity:.85}
+  .d-custom .sig{color:${cfg.color}}
+  @media print{.d-custom.nobg{background:none!important}}`;
+}
+const JJ_SVG = (a = '#c8202b', b = '#fff') => `<svg viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-width="9"><path d="M44 6 V38 A12 12 0 0 1 32 50" stroke="${a}"/><path d="M20 58 V26 A12 12 0 0 1 32 14" stroke="${b}"/></svg>`;
+function dipPage(t, x, cfg) {
+  const sig = cfg.showSig ? `<div class="sig"><div>Главный судья<span class="ln"></span>${esc(cfg.judge)}</div><div>Главный секретарь<span class="ln"></span>${esc(cfg.secretary)}</div></div>` : '';
+  const cl = [cfg.showClub && x.a.club ? esc(x.a.club) : '', cfg.showCoach && x.a.coach ? 'тренер ' + esc(x.a.coach) : ''].filter(Boolean).join(' · ');
+  const body = (title = true) => `${title && cfg.showTitle ? `<h1>${esc(cfg.title)}</h1>` : ''}
+    <div class="place"><span class="medal" style="background:${MEDAL[x.n]}">${x.n}</span>${ROMAN[x.n]} МЕСТО</div>
+    <div class="aw">${esc(cfg.award)}</div><div class="nm">${esc(x.a.name)}</div>${cl ? `<div class="cl">${cl}</div>` : ''}
+    ${cfg.showCat ? `<div class="cat">в категории <b>${esc(catName(x.c))}</b></div>` : ''}`;
+  const dt = `<div class="dt">${fmtDate(t.date)}${t.city ? ' · ' + esc(t.city) : ''}</div>`;
+  if (cfg.design === 'custom') return `<div class="p d-custom ${cfg.printBg ? '' : 'nobg'}" style="${cfg.bg ? `background-image:url('${esc(cfg.bg)}')` : ''}"><div class="tx" style="top:${cfg.top}%">${body()}</div>${sig}</div>`;
+  if (cfg.design === 'modern') return `<div class="p d-modern"><aside>${JJ_SVG()}<div class="big">${x.n}</div><div class="bl">МЕСТО</div></aside><main>${dt}<div class="org">${esc(t.name)}</div>${body()}${sig}</main></div>`;
+  return `<div class="p d-${cfg.design === 'gold' ? 'gold' : 'red'}">${cfg.design === 'gold' ? '<i class="crn a"></i><i class="crn b"></i><i class="crn c"></i><i class="crn d"></i>' : ''}<div class="f">${dt}<div class="org">${esc(t.name)}</div>${body()}${sig}</div></div>`;
+}
+function dipDoc(t, list, cfg, print) {
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Дипломы — ${esc(t.name)}</title>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800;900&family=Playfair+Display:wght@700;900&display=swap" rel="stylesheet">
+  <style>${dipCSS(cfg)}${print ? '' : 'body{overflow:hidden}.p{page-break-after:auto}'}</style></head><body>${list.map(x => dipPage(t, x, cfg)).join('')}
+  ${print ? `<script>document.fonts.ready.then(()=>setTimeout(()=>window.print(),400))<\/script>` : ''}</body></html>`;
 }
 function printDiplomas(t, list, cfg) {
-  const col = { red: '#c8202b', gold: '#b8893a', dark: '#1a1a1a' }[cfg.style] || '#c8202b';
-  const ROMAN = { 1: 'I', 2: 'II', 3: 'III' }, MEDAL = { 1: '#d4a531', 2: '#a7adb5', 3: '#b9824f' };
   const w = window.open('', '_blank');
-  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Дипломы — ${esc(t.name)}</title>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800;900&family=Playfair+Display:wght@700;900&display=swap" rel="stylesheet">
-  <style>@page{size:A4 landscape;margin:0}*{box-sizing:border-box}body{margin:0;font-family:Inter,Arial,sans-serif;color:#1a1a1a}
-  .p{width:297mm;height:210mm;padding:12mm;page-break-after:always;position:relative}
-  .f{height:100%;border:2.5mm solid ${col};outline:.6mm solid ${col};outline-offset:-5mm;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:14mm 24mm;position:relative}
-  .org{font-size:13pt;letter-spacing:.2em;text-transform:uppercase;color:#666;font-weight:600}
-  h1{font-family:'Playfair Display',Georgia,serif;font-size:62pt;letter-spacing:.12em;margin:6mm 0 2mm;color:${col}}
-  .place{display:inline-flex;align-items:center;gap:5mm;font-size:22pt;font-weight:800;margin:2mm 0 6mm}
-  .medal{width:16mm;height:16mm;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:15pt;font-weight:900;box-shadow:inset 0 0 0 1.2mm rgba(255,255,255,.35)}
-  .aw{font-size:14pt;color:#555}.nm{font-size:34pt;font-weight:900;margin:3mm 0 2mm;line-height:1.1}.cl{font-size:14pt;color:#555}
-  .cat{font-size:15pt;margin-top:6mm}.tn{font-size:15pt;font-weight:700;margin-top:2mm}
-  .sig{position:absolute;bottom:14mm;left:24mm;right:24mm;display:flex;justify-content:space-between;font-size:11pt;color:#444}
-  .sig div{text-align:left}.ln{display:inline-block;width:45mm;border-bottom:.3mm solid #444;margin:0 3mm}
-  .dt{position:absolute;top:14mm;right:24mm;font-size:11pt;color:#777}</style></head><body>
-  ${list.map(x => `<div class="p"><div class="f"><div class="dt">${fmtDate(t.date)} · ${esc(t.city)}</div>
-    <div class="org">${esc(t.name)}</div><h1>${esc(cfg.title)}</h1>
-    <div class="place"><span class="medal" style="background:${MEDAL[x.n]}">${x.n}</span>${ROMAN[x.n]} МЕСТО</div>
-    <div class="aw">награждается</div><div class="nm">${esc(x.a.name)}</div><div class="cl">${esc(x.a.club || '')}${x.a.coach ? ' · тренер ' + esc(x.a.coach) : ''}</div>
-    <div class="cat">в категории <b>${esc(catName(x.c))}</b></div>
-    <div class="sig"><div>Главный судья<span class="ln"></span>${esc(cfg.judge)}</div><div>Главный секретарь<span class="ln"></span>${esc(cfg.secretary)}</div></div></div></div>`).join('')}
-  <script>document.fonts.ready.then(()=>setTimeout(()=>window.print(),300))<\/script></body></html>`);
-  w.document.close();
+  if (!w) { alert('Браузер заблокировал окно печати. Разрешите всплывающие окна для этого сайта и нажмите ещё раз.'); return false; }
+  w.document.write(dipDoc(t, list, cfg, true)); w.document.close(); return true;
 }
-
+function admDiplomas(t, el) {
+  let cfg = Dipl.get(t);
+  const all = dipWinners(t);
+  const S = PAGE.dipl ||= { place: 0, notPrinted: false, q: '' };
+  if (!all.length) {
+    el.innerHTML = `<div class="dhead"><div><h3>Сертификаты и дипломы</h3><p class="muted">Победители и призёры турнира</p></div><button class="btn" id="dset">${SI('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>')} Настроить бланк</button></div>
+      <div class="card dempty"><div class="dempty-i">🏅</div><h3>Пока нет призёров</h3><p class="muted">Дипломы появятся здесь, когда в категориях пройдут финалы. А бланк можно настроить уже сейчас.</p></div>`;
+    $('#dset').onclick = () => dipSettings(t, () => admDiplomas(t, el));
+    return;
+  }
+  const isPr = x => !!cfg.printed[x.key];
+  const filtered = () => { const q = S.q.trim().toLowerCase(); return all.filter(x => (!S.place || x.n === S.place) && (!S.notPrinted || !isPr(x)) && (!q || [x.a.name, x.a.club, catName(x.c)].join(' ').toLowerCase().includes(q))); };
+  const cnt = n => all.filter(x => x.n === n).length;
+  const GEAR = SI('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/>');
+  const PRN = SI('<path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 14h12v7H6z"/>');
+  el.innerHTML = `<div class="dhead"><div><h3>Сертификаты и дипломы</h3><p class="muted">Победители и призёры турнира · ${all.length}</p></div>
+      <div class="row"><button class="btn" id="dset">${GEAR} Настроить бланк</button><button class="btn btn-red" id="dprint">${PRN} <span></span></button></div></div>
+    <div class="dfil"><div class="dseg">${[[0, 'Все', all.length], [1, '1 место', cnt(1)], [2, '2 место', cnt(2)], [3, '3 место', cnt(3)]].map(([n, l, c]) => `<button data-n="${n}" class="${S.place === n ? 'on' : ''}">${n ? `<i class="mdot" style="background:${MEDAL[n]}">${n}</i>` : ''}${l}<small>${c}</small></button>`).join('')}</div>
+      <label class="dchk"><input type="checkbox" id="dnp" ${S.notPrinted ? 'checked' : ''}> Только ненапечатанные</label>
+      <div class="ppl-search dsearch">${SI('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>')}<input id="dq" placeholder="Поиск по имени или клубу" value="${esc(S.q)}"></div></div>
+    <div id="dl"></div>`;
+  const mark = (list, on = true) => { list.forEach(x => on ? cfg.printed[x.key] = Date.now() : delete cfg.printed[x.key]); Dipl.set(t, cfg); };
+  const draw = () => {
+    const list = filtered(), pb = $('#dprint');
+    pb.querySelector('span').textContent = `Печать ${S.place || S.notPrinted || S.q ? 'выбранных' : 'всех'} (${list.length})`; pb.disabled = !list.length;
+    const prc = all.filter(isPr).length;
+    let html = '', last = null;
+    list.forEach(x => {
+      if (x.c !== last) { last = x.c; html += `${html ? '</div>' : ''}<div class="dgrp"><div class="dgrp-h">${esc(catName(x.c))}</div>`; }
+      const pr = cfg.printed[x.key];
+      html += `<div class="dp ${pr ? 'done' : ''}" data-k="${x.key}"><span class="medal" style="background:${MEDAL[x.n]}">${x.n}</span>
+        <div class="dp-b"><b>${esc(x.a.name)}</b><span class="muted">${esc(x.a.club || '')}${x.a.coach ? ' · ' + esc(x.a.coach) : ''}</span></div>
+        <div class="dp-r">${pr ? `<button class="dp-st ok" data-a="unmark" title="Снять отметку">✓ Напечатан</button>` : `<span class="dp-st">Не напечатан</span>`}
+        <button class="btn btn-xs" data-a="pv">Просмотр</button><button class="btn btn-xs" data-a="print">${PRN} Печать</button></div></div>`;
+    });
+    $('#dl').innerHTML = list.length ? html + '</div>' + `<p class="muted dfoot">Напечатано ${prc} из ${all.length}${prc ? ' · <button class="linkbtn" id="dreset">сбросить все отметки</button>' : ''}</p>`
+      : `<div class="card dempty"><p class="muted" style="margin:0">${S.notPrinted ? 'Все дипломы уже напечатаны 🎉' : 'Ничего не найдено.'}</p></div>`;
+    if ($('#dreset')) $('#dreset').onclick = () => { if (confirm('Снять отметки «напечатан» со всех дипломов?')) { cfg.printed = {}; Dipl.set(t, cfg); draw(); } };
+  };
+  $$('.dseg button', el).forEach(b => b.onclick = () => { S.place = +b.dataset.n; $$('.dseg button', el).forEach(x => x.classList.toggle('on', x === b)); draw(); });
+  $('#dnp').onchange = e => { S.notPrinted = e.target.checked; draw(); };
+  $('#dq').oninput = e => { S.q = e.target.value; draw(); };
+  $('#dset').onclick = () => dipSettings(t, () => { cfg = Dipl.get(t); draw(); });
+  $('#dprint').onclick = () => { const list = filtered(); if (list.length && printDiplomas(t, list, cfg)) { mark(list); draw(); } };
+  $('#dl').onclick = e => {
+    const b = e.target.closest('[data-a]'); if (!b) return;
+    const x = all.find(y => y.key === b.closest('.dp').dataset.k);
+    if (b.dataset.a === 'print') { if (printDiplomas(t, [x], cfg)) { mark([x]); draw(); } }
+    if (b.dataset.a === 'unmark') { mark([x], false); draw(); }
+    if (b.dataset.a === 'pv') dipSettings(t, () => { cfg = Dipl.get(t); draw(); }, x);
+  };
+  draw();
+  Live.poll(t.id).then(() => { const c2 = Dipl.get(t); if (JSON.stringify(c2) !== JSON.stringify(cfg)) { cfg = c2; draw(); } });
+}
+// окно «Настроить бланк» с живым предпросмотром
+function dipSettings(t, done, sample) {
+  const cfg = Dipl.get(t), md = $('#modal');
+  const ex = sample || dipWinners(t)[0] || { n: 1, a: { name: 'Иванов Арман', club: 'Ippon Dojo', coach: 'Ахметов Б.' }, c: t.categories[0] || { g: 'M', a1: 8, a2: 9, w2: 30 } };
+  const chk = (k, l) => `<label class="chk"><input type="checkbox" data-k="${k}" ${cfg[k] ? 'checked' : ''}> ${l}</label>`;
+  md.innerHTML = `<div class="card dset"><div class="dset-h"><h3>Настройка бланка диплома</h3><button class="x" id="dcl" title="Закрыть">×</button></div>
+    <div class="dset-b"><div class="dset-f">
+      <label>Шаблон</label><div class="dtpl">${DIP_DESIGNS.map(([v, n, d]) => `<button type="button" data-d="${v}" class="${cfg.design === v ? 'on' : ''}"><span class="dtpl-i dtpl-${v}"></span><b>${n}</b><small>${d}</small></button>`).join('')}</div>
+      <div id="dcust" ${cfg.design === 'custom' ? '' : 'hidden'} class="dcust">
+        <div class="row"><label class="btn btn-sm" style="margin:0">${cfg.bg ? 'Заменить бланк' : '↑ Загрузить бланк (JPG / PNG)'}<input type="file" id="dbg" accept="image/*" hidden></label>${cfg.bg ? '<button type="button" class="btn btn-sm btn-ghost" id="dbgx">Убрать</button>' : ''}</div>
+        <p class="muted" style="font-size:13px;margin:8px 0">Сфотографируйте или отсканируйте пустой бланк диплома и загрузите. Имя, место и категория напечатаются поверх.</p>
+        <label>Положение текста по высоте: <b id="dtopv">${cfg.top}%</b></label><input type="range" min="5" max="75" data-k="top" value="${cfg.top}">
+        <div class="fgrid" style="margin-top:10px;grid-template-columns:1fr 1fr"><div><label>Цвет текста</label><input type="color" data-k="color" value="${cfg.color}" style="height:42px;padding:4px"></div>
+        <div style="align-self:end">${chk('printBg', 'Печатать фон бланка')}</div></div>
+        <p class="muted" style="font-size:12px;margin:4px 0 0">Снимите «Печатать фон», если печатаете на уже готовых типографских бланках — тогда выйдет только текст.</p>
+      </div>
+      <label>Ориентация</label><div class="dseg sm"><button type="button" data-o="land" class="${cfg.orient !== 'port' ? 'on' : ''}">Альбомная</button><button type="button" data-o="port" class="${cfg.orient === 'port' ? 'on' : ''}">Книжная</button></div>
+      <div class="fgrid" style="grid-template-columns:1fr 1fr;margin-top:12px">
+        <div><label>Заголовок</label><input data-k="title" value="${esc(cfg.title)}" list="dtitles"><datalist id="dtitles"><option>ДИПЛОМ<option>ГРАМОТА<option>СЕРТИФИКАТ</datalist></div>
+        <div><label>Строка перед именем</label><input data-k="award" value="${esc(cfg.award)}"></div>
+        <div><label>Главный судья</label><input data-k="judge" value="${esc(cfg.judge)}" placeholder="Иванов И.И."></div>
+        <div><label>Главный секретарь</label><input data-k="secretary" value="${esc(cfg.secretary)}" placeholder="Петрова А.А."></div>
+      </div>
+      <label style="margin-top:12px">Что показывать</label><div class="dchks">${chk('showTitle', 'Заголовок')}${chk('showClub', 'Клуб')}${chk('showCoach', 'Тренер')}${chk('showCat', 'Категория')}${chk('showSig', 'Подписи')}</div>
+      <div id="dsmsg"></div>
+    </div>
+    <div class="dset-p"><div class="dpv" id="dpv"><iframe id="dpf" title="Предпросмотр"></iframe></div><p class="muted" style="font-size:12px;text-align:center;margin:8px 0 0">Предпросмотр: ${esc(ex.a.name)}, ${ex.n} место</p></div></div>
+    <div class="dset-foot"><button class="btn btn-ghost" id="dtest">${sample ? 'Печать этого диплома' : 'Пробная печать'}</button><button class="btn btn-red" id="dok">Готово</button></div></div>`;
+  md.hidden = false;
+  const close = () => { md.hidden = true; md.innerHTML = ''; md.onclick = null; done && done(); };
+  md.onclick = e => { if (e.target === md) close(); };
+  $('#dcl').onclick = $('#dok').onclick = close;
+  const pv = () => {
+    const land = cfg.orient !== 'port', W = land ? 1123 : 794, H = land ? 794 : 1123, box = $('#dpv'), f = $('#dpf');
+    const k = Math.min(box.clientWidth / W, 520 / H);
+    Object.assign(f.style, { width: W + 'px', height: H + 'px', transform: `scale(${k})` }); box.style.height = H * k + 'px'; box.style.width = W * k + 'px';
+    f.srcdoc = dipDoc(t, [ex], { ...cfg, printBg: true }, false);
+  };
+  let tm; const save = () => { clearTimeout(tm); tm = setTimeout(() => Dipl.set(t, cfg), 400); pv(); };
+  $$('[data-k]', md).forEach(i => i.oninput = i.onchange = () => {
+    cfg[i.dataset.k] = i.type === 'checkbox' ? i.checked : i.type === 'range' ? +i.value : i.value;
+    if (i.dataset.k === 'top') $('#dtopv').textContent = i.value + '%'; save();
+  });
+  $$('.dtpl button', md).forEach(b => b.onclick = () => { cfg.design = b.dataset.d; $$('.dtpl button', md).forEach(x => x.classList.toggle('on', x === b)); $('#dcust').hidden = cfg.design !== 'custom'; save(); });
+  $$('[data-o]', md).forEach(b => b.onclick = () => { cfg.orient = b.dataset.o; $$('[data-o]', md).forEach(x => x.classList.toggle('on', x === b)); save(); });
+  $('#dbg').onchange = async e => {
+    const file = e.target.files[0]; if (!file) return;
+    $('#dsmsg').innerHTML = `<p class="muted">Загружаю бланк…</p>`;
+    try { const blob = await shrinkImage(file, 2200, .86); cfg.bg = await API.uploadPhoto(t, blob); clearTimeout(tm); Dipl.set(t, cfg); dipSettings(t, done, sample); }
+    catch (err) { $('#dsmsg').innerHTML = `<div class="note">Бланк не загружен: ${esc(errText(err))}</div>`; }
+  };
+  if ($('#dbgx')) $('#dbgx').onclick = () => { const old = cfg.bg; cfg.bg = ''; Dipl.set(t, cfg); API.removePhoto(old).catch(() => { }); dipSettings(t, done, sample); };
+  $('#dtest').onclick = () => { clearTimeout(tm); Dipl.set(t, cfg); printDiplomas(t, [ex], cfg); };
+  requestAnimationFrame(pv);
+}
 /* ---------- Объявления ---------- */
 const News = {
   get: tid => Live.get(tid, 'NEWS')?.items || [],
