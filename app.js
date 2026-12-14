@@ -287,17 +287,30 @@ function matQueue(t, mat) {
   }
   return list.map((x, i) => ({ ...x, num: `${mat}-${i + 1}` }));
 }
+function startNums(t) { return new Map(t.athletes.slice().sort((a, b) => a.name.localeCompare(b.name, 'ru')).map((a, i) => [a.id, String(i + 1).padStart(3, '0')])); }
+const matDone = (t, m) => { const q = matQueue(t, m); return q.length > 0 && q.every(x => x.m.w); };
 function matchNums(t) { const map = {}; mats(t).forEach(mt => matQueue(t, mt).forEach(q => map[q.m.id] = q.num)); return map; }
 function tStats(t) {
   const fights = Object.values(t.brackets || {}).reduce((s, br) => s + br.rounds.flat().filter(m => !m.bye && m.w).length, 0);
   return { ath: t.athletes.length, clubs: new Set(t.athletes.map(a => (a.club || '').trim().toLowerCase()).filter(Boolean)).size, cats: t.categories.filter(c => catAth(t, c.id).length).length, fights };
 }
+// раскидать категории по татами поровну (по числу боёв), соседние возрасты — подряд
+function balanceMats(t) {
+  const ms = mats(t), load = Object.fromEntries(ms.map(m => [m, 0]));
+  const cs = sortCats(t.categories).filter(c => catAth(t, c.id).length);
+  const total = cs.reduce((s, c) => s + Math.max(1, catAth(t, c.id).length - 1), 0), per = total / ms.length;
+  let i = 0;
+  cs.forEach(c => { const f = Math.max(1, catAth(t, c.id).length - 1); if (load[ms[i]] + f / 2 > per && i < ms.length - 1) i++; c.mat = ms[i]; load[ms[i]] += f; });
+  return load;
+}
 function drawAll(t) {
+  const used = t.categories.filter(c => catAth(t, c.id).length);
+  if (mats(t).length > 1 && used.length > 1 && new Set(used.map(c => c.mat || 'A')).size === 1) balanceMats(t);
   t.brackets = {};
   for (const c of t.categories) { const l = catAth(t, c.id); if (l.length) t.brackets[c.id] = makeBracket(l); }
 }
 function newTournament(o = {}) {
-  return Object.assign({ id: uid(), owner: ME?.user.id, name: 'Новый турнир', city: SITE.city, place: '', date: new Date().toISOString().slice(0, 10), deadline: '', status: 'soon', mats: 2, duration: 90, ext: 60, fee: '', about: '', categories: defaultCats(), athletes: [], brackets: {} }, o);
+  return Object.assign({ id: uid(), owner: ME?.user.id, name: 'Новый турнир', city: '', place: '', date: new Date().toISOString().slice(0, 10), deadline: '', status: 'soon', mats: 2, duration: 90, ext: 60, fee: '', about: '', categories: defaultCats(), athletes: [], brackets: {} }, o);
 }
 
 /* ============================================================
@@ -636,7 +649,7 @@ bc && (bc.onmessage = e => external(e.data));
 function renderNav() {
   const n = $('#nav');
   n.innerHTML = `<a href="#/tournaments">Турниры</a>` + (!ME
-    ? `<a href="#/login">Войти</a><a href="#/signup" class="btn btn-red btn-sm">Регистрация тренера</a>`
+    ? `<a href="#/login">Войти</a><a href="#/signup" class="btn btn-red btn-sm">Регистрация<span class="hide-sm"> тренера</span></a>`
     : `${isOrg() ? `<a href="#/admin" class="btn btn-red btn-sm">Организатору</a>` : ''}<a href="#/account" class="btn btn-sm">${esc(ME.profile.full_name || 'Кабинет')}</a>`);
 }
 function needLogin(msg) {
@@ -859,20 +872,22 @@ function pageList() {
    Страница турнира (публичная)
    ============================================================ */
 function pageT(t, tab) {
-  const tabs = [['info', 'О турнире'], ['reg', 'Подать заявку'], ['people', 'Участники'], ['brackets', 'Сетки'], ['live', 'Татами онлайн'], ['results', 'Итоги']];
+  const [tab0, qs] = String(tab).split('?'); tab = tab0; PAGE.qs = new URLSearchParams(qs || '');
+  const tabs = [['info', 'О турнире'], ['reg', 'Подать заявку'], ['people', 'Участники'], ['brackets', 'Сетки'], ['schedule', 'Расписание'], ['live', 'Татами онлайн'], ['results', 'Итоги']];
   app.innerHTML = `<div class="wrap phead">
     <div class="row"><span class="badge ${t.status}">${STATUS[t.status]}</span><span class="muted t-where">${fmtDate(t.date)} · ${flag(t)} ${esc(t.city)}, ${esc(cName(t))}</span>${isOwner(t) ? `<a class="btn btn-xs" href="#/admin/${t.id}">Управлять турниром</a>` : ''}</div>
     <h1 style="margin-top:12px">${esc(t.name)}</h1>
     <div id="tnews">${newsHTML(t)}</div>
     <div class="tabs">${tabs.map(([k, l]) => `<a href="#/t/${t.id}/${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div>
     <div id="tab"></div></div>`;
+  { const tb = $('.tabs'), on = $('.tabs a.on'); if (on && tb.scrollWidth > tb.clientWidth) tb.scrollLeft = on.offsetLeft - 16; }
   const el = $('#tab');
-  const fn = { info: tabInfo, reg: tabReg, people: tabPeople, brackets: tabBrackets, live: tabLive, results: tabResults }[tab] || tabInfo;
+  const fn = { info: tabInfo, reg: tabReg, people: tabPeople, brackets: tabBrackets, schedule: tabSchedule, live: tabLive, results: tabResults }[tab] || tabInfo;
   fn(t, el);
   const upNews = () => { const n = $('#tnews'); if (n) n.innerHTML = newsHTML(t); };
   const prevExt = PAGE.onExt; PAGE.onExt = k => { prevExt?.(k); if (k === 'live') upNews(); };
   Live.poll(t.id).then(ch => ch && upNews());
-  if (MODE === 'supa' && !['live'].includes(tab)) timers.push(setInterval(() => Live.poll(t.id).then(ch => ch && upNews()), 30000));
+  if (MODE === 'supa' && !['live', 'schedule'].includes(tab)) timers.push(setInterval(() => Live.poll(t.id).then(ch => ch && upNews()), 30000));
   if (MODE === 'supa' && ['people', 'brackets', 'results'].includes(tab)) timers.push(setInterval(async () => {
     if (el.contains(document.activeElement) && document.activeElement.matches('input,select')) return; const nt = await Store.refreshT(t.id).catch(() => null); if (nt && $('#tab') === el) fn(nt, el);
   }, 20000));
@@ -901,7 +916,7 @@ async function tabReg(t, el) {
     if (fetch) mine = await API.myEntries(t.id).catch(() => []);
     if (!$('#mylist')) return;
     const canDel = t.status === 'reg' || own;
-    $('#mylist').innerHTML = mine.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Ф.И.О.</th><th>Лет</th><th>Вес</th><th>Категория</th><th></th></tr></thead><tbody>${mine.map(a => { const c = catById(t, a.catId); return `<tr data-id="${a.id}"><td>${esc(a.name)}</td><td>${ageOf(t, a) ?? ''}</td><td>${a.weight}</td><td>${c ? `<span class="cat-pill">${esc(catName(c))}</span>` : '<span class="cat-pill none">нет категории</span>'}</td><td>${canDel ? '<button class="x" title="Отозвать">×</button>' : ''}</td></tr>`; }).join('')}</tbody></table></div>
+    $('#mylist').innerHTML = mine.length ? `<div class="tbl-wrap"><table class="tbl mytbl"><thead><tr><th>Ф.И.О.</th><th>Лет</th><th>Вес</th><th>Категория</th><th></th></tr></thead><tbody>${mine.map(a => { const c = catById(t, a.catId); return `<tr data-id="${a.id}"><td>${esc(a.name)}</td><td>${ageOf(t, a) ?? ''}</td><td>${a.weight}</td><td>${c ? `<span class="cat-pill">${esc(catName(c))}</span>` : '<span class="cat-pill none">нет категории</span>'}</td><td>${canDel ? '<button class="x" title="Отозвать">×</button>' : ''}</td></tr>`; }).join('')}</tbody></table></div>
       <div class="row" style="margin-top:12px"><button class="btn btn-sm" id="printAll">Распечатать заявку</button></div>` : 'Пока пусто.';
     $$('#mylist .x').forEach(b => b.onclick = async () => {
       const id = b.closest('tr').dataset.id, a = mine.find(x => x.id === id);
@@ -1055,7 +1070,7 @@ const avaColor = s => AVA[[...String(s || '')].reduce((h, c) => (h * 31 + c.char
 const initials = n => String(n || '').trim().split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase();
 function tabPeople(t, el) {
   const all = t.athletes.slice().sort((a, b) => a.name.localeCompare(b.name, 'ru'));
-  const num = new Map(all.map((a, i) => [a.id, String(i + 1).padStart(3, '0')]));
+  const num = startNums(t);
   const clubKey = a => (a.club || '').trim() || 'Без клуба', coachKey = a => (a.coach || '').trim() || 'Без тренера';
   const cs = sortCats(t.categories).filter(c => catAth(t, c.id).length);
   const S = PAGE.people ||= { by: 'club', sel: '', q: '', cat: '' };
@@ -1098,6 +1113,96 @@ function tabPeople(t, el) {
   $('#pq').oninput = e => { S.q = e.target.value; drawRows(); };
   $('#pcat').onchange = e => { S.cat = e.target.value; drawRows(); };
   drawGroups(); drawRows();
+}
+/* ---------- Расписание выходов ---------- */
+// для каждого спортсмена: где и когда его следующий бой
+function nextFights(t) {
+  const out = new Map(), live = {};
+  mats(t).forEach(mt => {
+    const st = Live.get(t.id, mt); if (st && st.mid && !st.winner) live[st.mid] = true;
+    let before = 0;
+    matQueue(t, mt).forEach(q => {
+      if (q.m.w) return;
+      for (const id of [q.m.a, q.m.b]) if (id && !out.has(id)) out.set(id, { ...q, mat: mt, before, now: !!live[q.m.id], opp: q.m.a === id ? q.m.b : q.m.a });
+      before++;
+    });
+  });
+  return out;
+}
+function placeOf(t, a) {
+  const p = a.catId && podium(t.brackets?.[a.catId]); if (!p) return 0;
+  return p.gold === a.id ? 1 : p.silver === a.id ? 2 : p.bronze.includes(a.id) ? 3 : 0;
+}
+function tabSchedule(t, el) {
+  const S = PAGE.sched ||= { view: PAGE.qs.get('view') || 'ath', q: PAGE.qs.get('q') || '', coach: PAGE.qs.get('coach') || '', club: PAGE.qs.get('club') || '', cat: PAGE.qs.get('cat') || '' };
+  let lastUpd = Date.now();
+  const drawn = Object.keys(t.brackets || {}).length;
+  const uniq = f => [...new Set(t.athletes.map(f).map(x => (x || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
+  const opt = (k, list, fmt = x => x) => `<option value="">Все</option>${list.map(v => `<option value="${esc(v)}" ${S[k] === v ? 'selected' : ''}>${esc(fmt(v))}</option>`).join('')}`;
+  const cs = sortCats(t.categories).filter(c => catAth(t, c.id).length);
+  el.innerHTML = `<div class="sch-top card">
+      <div class="seg sch-seg"><button data-v="ath">Спортсмены</button><button data-v="mat">По татами</button></div>
+      <p class="muted sch-help">Здесь видно, <b>на каком татами</b> и <b>через сколько боёв</b> выходит ваш спортсмен. Обновляется само.</p>
+      <div class="sch-fil" id="schf">
+        <div class="ppl-search"><label>&nbsp;</label>${SI('<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>')}<input id="sq" placeholder="Фамилия или стартовый номер" value="${esc(S.q)}" inputmode="search"></div>
+        <button type="button" class="btn btn-sm sch-more-btn" id="smore">Фильтры: тренер, клуб, категория</button>
+        <div><label>Тренер</label><select data-k="coach">${opt('coach', uniq(a => a.coach))}</select></div>
+        <div><label>Клуб</label><select data-k="club">${opt('club', uniq(a => a.club))}</select></div>
+        <div><label>Категория</label><select data-k="cat"><option value="">Все</option>${cs.map(c => `<option value="${c.id}" ${S.cat === c.id ? 'selected' : ''}>${esc(catName(c))}</option>`).join('')}</select></div>
+      </div>
+      <div class="sch-bar"><button class="linkbtn" id="scopy">Скопировать ссылку с этим отбором</button><span class="muted"><i class="dot-ok"></i>Обновлено <span id="supd">только что</span> · <button class="linkbtn" id="sref">Обновить</button></span></div>
+    </div><div id="slist"></div>`;
+  const draw = () => {
+    t = Store.t(t.id) || t;
+    $$('.sch-seg button', el).forEach(b => b.classList.toggle('on', b.dataset.v === S.view));
+    $('#schf').hidden = S.view === 'mat';
+    const box = $('#slist');
+    if (!Object.keys(t.brackets || {}).length) { box.innerHTML = `<div class="card dempty"><div class="dempty-i">🗓</div><h3>Расписание появится после жеребьёвки</h3><p class="muted">Как только организатор проведёт жеребьёвку, здесь будет видно, кто на каком татами и когда выходит.</p></div>`; return; }
+    const nf = nextFights(t), num = startNums(t);
+    if (S.view === 'mat') {
+      box.innerHTML = `<div class="sch-mats">${mats(t).map(mt => {
+        const q = matQueue(t, mt).filter(x => !x.m.w), st = Live.get(t.id, mt);
+        return `<div class="card sch-mat"><div class="mat-h"><div class="mat-l">${mt}</div><div><h3>Татами ${mt}</h3><div class="muted" style="font-size:13px">осталось ${q.length} ${plural(q.length, 'бой', 'боя', 'боёв')}</div></div></div>
+          ${q.slice(0, 12).map((x, i) => { const A = athlete(t, x.m.a), B = athlete(t, x.m.b), now = st && st.mid === x.m.id && !st.winner;
+            return `<div class="sch-f ${now ? 'now' : ''}"><span class="sch-n">${x.num}</span><div><div class="sch-vs"><b class="red">${A ? esc(A.name) : '<span class="muted">ожидает</span>'}</b> <span class="muted">—</span> <b>${B ? esc(B.name) : '<span class="muted">ожидает</span>'}</b></div>
+              <div class="muted" style="font-size:12.5px">${esc(catName(x.c))} · ${roundName(x.r, x.last)}</div></div><span class="sch-when">${now ? '<b class="red">● идёт</b>' : i === 0 || (i === 1 && st && !st.winner) ? 'следующий' : ''}</span></div>`; }).join('') || '<p class="muted">Все бои проведены</p>'}
+          ${q.length > 12 ? `<p class="muted" style="font-size:13px;margin:8px 0 0">…и ещё ${q.length - 12}</p>` : ''}</div>`;
+      }).join('')}</div>`;
+      return;
+    }
+    const qq = S.q.trim().toLowerCase();
+    const list = t.athletes.slice().sort((a, b) => a.name.localeCompare(b.name, 'ru')).filter(a =>
+      (!S.coach || (a.coach || '').trim() === S.coach) && (!S.club || (a.club || '').trim() === S.club) && (!S.cat || a.catId === S.cat)
+      && (!qq || a.name.toLowerCase().includes(qq) || num.get(a.id) === qq.padStart(3, '0') || num.get(a.id) === qq));
+    box.innerHTML = list.length ? `<div class="sch-grid">${list.map(a => {
+      const x = nf.get(a.id), pl = placeOf(t, a), c = catById(t, a.catId);
+      let body;
+      if (x) {
+        const opp = athlete(t, x.opp), soon = x.now ? 'now' : x.before <= 1 ? 'soon' : '';
+        body = `<div class="sch-next ${soon}"><div class="sch-lbl">${x.now ? '● Сейчас на татами' : x.before <= 1 ? 'Приготовиться!' : 'Следующий выход'}</div>
+          <div class="sch-row"><b class="sch-mt">Татами ${x.mat} <span class="red">${x.num}</span></b><span class="sch-q">${x.now ? 'идёт бой' : x.before ? `до выхода ${x.before} ${plural(x.before, 'бой', 'боя', 'боёв')}` : 'следующий бой'}</span></div>
+          <div class="sch-c">${esc(catName(x.c))} · ${roundName(x.r, x.last)}${opp ? ` · против <b>${esc(opp.name)}</b>` : ' · соперник ещё не определён'} · <a class="red" href="#/t/${t.id}/brackets">Сетка</a></div></div>`;
+      } else if (pl) body = `<div class="sch-next fin"><div class="sch-lbl">Выступление завершено</div><div class="sch-row"><b class="sch-mt"><span class="mdot" style="background:${MEDAL[pl]}">${pl}</span> ${pl} место</b></div><div class="sch-c">${c ? esc(catName(c)) : ''}</div></div>`;
+      else if (!c || !t.brackets[c.id]) body = `<div class="sch-next off"><div class="sch-lbl">Не в сетке</div><div class="sch-c">${c ? 'категория без жеребьёвки' : 'нет категории'}</div></div>`;
+      else body = `<div class="sch-next off"><div class="sch-lbl">Выступление завершено</div><div class="sch-c">${esc(catName(c))}${podium(t.brackets[c.id]) ? '' : ' · категория ещё идёт'}</div></div>`;
+      return `<div class="card sch-card"><div class="sch-h"><span class="sch-no">${num.get(a.id)}</span><div><b>${esc(a.name)}</b><div class="pm">${flag(t)}<span>${esc(a.club || '')}${a.coach ? ' · ' + esc(a.coach) : ''}</span></div></div></div>${body}</div>`;
+    }).join('')}</div>` : `<div class="card dempty"><p class="muted" style="margin:0">Никого не нашлось. Проверьте фамилию или фильтры.</p></div>`;
+  };
+  const refresh = async () => { if (MODE === 'supa') { await Promise.all([Store.refreshT(t.id).catch(() => null), Live.poll(t.id)]); } lastUpd = Date.now(); draw(); };
+  $$('.sch-seg button', el).forEach(b => b.onclick = () => { S.view = b.dataset.v; draw(); });
+  $('#sq').oninput = e => { S.q = e.target.value; draw(); };
+  $$('#schf select', el).forEach(s => s.onchange = () => { S[s.dataset.k] = s.value; draw(); });
+  $('#sref').onclick = refresh;
+  $('#smore').onclick = () => $('#schf').classList.toggle('open');
+  $('#scopy').onclick = async e => {
+    const p = new URLSearchParams(); ['view', 'q', 'coach', 'club', 'cat'].forEach(k => S[k] && !(k === 'view' && S[k] === 'ath') && p.set(k, S[k]));
+    const url = siteBase() + `#/t/${t.id}/schedule` + (p.toString() ? '?' + encodeURIComponent(p.toString()) : '');
+    try { await navigator.clipboard.writeText(url); e.target.textContent = 'Ссылка скопирована ✓ — отправьте родителям'; setTimeout(() => e.target.textContent = 'Скопировать ссылку с этим отбором', 2500); } catch (_) { prompt('Ссылка:', url); }
+  };
+  draw(); PAGE.onExt = k => { lastUpd = Date.now(); draw(); };
+  Live.poll(t.id).then(ch => ch && draw());
+  if (MODE === 'supa') timers.push(setInterval(() => { if (!el.contains(document.activeElement) || !document.activeElement.matches('input,select')) refresh(); }, 15000));
+  timers.push(setInterval(() => { const u = $('#supd'); if (u) { const s = Math.round((Date.now() - lastUpd) / 1000); u.textContent = s < 5 ? 'только что' : s < 60 ? s + ' с назад' : Math.round(s / 60) + ' мин назад'; } }, 1000));
 }
 /* ---------- Сетки ---------- */
 function bracketHTML(t, c, opts = {}) {
@@ -1264,20 +1369,20 @@ function bindPhoto(t, redraw) {
 }
 function admMain(t, el) {
   const f = (k, l, type = 'text', extra = '') => `<div><label>${l}</label><input name="${k}" type="${type}" value="${esc(t[k])}" ${extra}></div>`;
-  el.innerHTML = `${photoBox(t)}<form id="mf"><div class="box"><h3>Турнир</h3><div class="fgrid">
+  el.innerHTML = `<form id="mf"><div class="box"><h3>Турнир</h3><div class="fgrid">
     ${f('name', 'Название')}${f('date', 'Дата', 'date')}
     <div><label>Страна</label><select name="country">${COUNTRIES.map(([k, v]) => `<option value="${k}" ${cCode(t) === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>${f('city', 'Город')}${f('place', 'Место проведения')}${f('deadline', 'Заявки до', 'date')}${f('fee', 'Стартовый взнос')}
     <div><label>Статус</label><select name="status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${t.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
     ${f('mats', 'Количество татами (1–4)', 'number', 'min=1 max=4')}${f('duration', 'Время боя, сек', 'number', 'min=30 step=15')}${f('ext', 'Доп. время, сек', 'number', 'min=0 step=15')}
     </div><p class="muted" style="font-size:14px;margin:12px 0 0">Статус «Регистрация открыта» — тренеры могут подавать и отзывать заявки. В остальных статусах заявки закрыты.</p>
     <div style="margin-top:14px"><label>Описание / положение</label><textarea name="about">${esc(t.about)}</textarea></div></div>
-    <div class="row"><button class="btn btn-red">Сохранить</button><span id="saved" class="muted"></span><span style="flex:1"></span><button type="button" class="btn btn-sm btn-ghost" id="del">Удалить турнир</button></div></form>`;
+    <div class="row"><button class="btn btn-red">Сохранить</button><span id="saved" class="muted"></span><span style="flex:1"></span><button type="button" class="btn btn-sm btn-ghost" id="del">Удалить турнир</button></div></form><div style="margin-top:22px">${photoBox(t)}</div>`;
   bindPhoto(t, () => pageAdmin(t, 'main'));
   $('#mf').onsubmit = async e => {
     e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
     Object.assign(t, d, { mats: Math.min(4, Math.max(1, +d.mats || 1)), duration: +d.duration || 90, ext: +d.ext || 0 });
     t.categories.forEach(c => { if (!mats(t).includes(c.mat)) c.mat = 'A'; });
-    bg(() => API.saveMeta(t), t); pageAdmin(t, 'main');
+    bg(() => API.saveMeta(t), t); pageAdmin(t, 'main'); const sv = $('#saved'); if (sv) sv.innerHTML = '<b style="color:#17733a">Сохранено ✓</b>';
   };
   $('#del').onclick = async () => {
     if (!confirm(`Удалить турнир «${t.name}» со всеми заявками и сетками? Это нельзя отменить.`)) return;
@@ -1349,9 +1454,12 @@ function admDraw(t, el) {
   const cs = sortCats(t.categories).filter(c => catAth(t, c.id).length);
   const has = Object.keys(t.brackets || {}).length;
   const played = Object.values(t.brackets || {}).some(br => br.rounds.flat().some(m => m.w && !m.bye));
-  el.innerHTML = `<div class="box"><div class="row" style="justify-content:space-between"><div><h3 style="margin:0">Жеребьёвка</h3><p class="muted" style="margin:6px 0 0;font-size:14px">${cs.length} категорий с участниками. Одноклубники разводятся по разным половинам сетки.${t.status === 'reg' ? ' <b class="red">Регистрация ещё открыта — закройте её перед жеребьёвкой (вкладка «Основное»).</b>' : ''}</p></div>
-    <button class="btn btn-red" id="drawAll">${has ? 'Провести жеребьёвку заново' : 'Провести жеребьёвку'}</button></div></div>
+  el.innerHTML = `<div class="box"><div class="row" style="justify-content:space-between"><div><h3 style="margin:0">Жеребьёвка</h3><p class="muted" style="margin:6px 0 0;font-size:14px">${cs.length} категорий с участниками. Одноклубники разводятся по разным половинам сетки.${t.status === 'reg' ? ' <b class="red">Регистрация ещё открыта — тренеры могут менять заявки. Закройте её перед жеребьёвкой.</b> <button class="btn btn-xs" id="closeReg">Закрыть заявки</button>' : ''}</p></div>
+    <div class="row"><button class="btn btn-red" id="drawAll">${has ? 'Провести жеребьёвку заново' : 'Провести жеребьёвку'}</button>${mats(t).length > 1 ? '<button class="btn btn-sm" id="balance">Распределить по татами поровну</button>' : ''}</div></div>
+    ${mats(t).length > 1 ? `<div class="mat-load">${mats(t).map(m => { const n = matQueue(t, m).length, k = t.categories.filter(c => c.mat === m && catAth(t, c.id).length).length; return `<span><b>Татами ${m}</b> · ${k} ${plural(k, 'категория', 'категории', 'категорий')}${has ? `, ${n} ${plural(n, 'бой', 'боя', 'боёв')}` : ''}</span>`; }).join('')}</div>` : ''}</div>
     <p class="muted" style="font-size:14px">Нажмите на бой в сетке, чтобы вручную записать победителя или отменить результат.</p><div id="bt"></div>`;
+  if ($('#balance')) $('#balance').onclick = () => { if (played && !confirm('Бои уже идут. Перенести категории на другие татами? Номера боёв изменятся.')) return; balanceMats(t); bg(() => API.saveMeta(t), t); admDraw(t, el); };
+  if ($('#closeReg')) $('#closeReg').onclick = () => { t.status = 'live'; bg(() => API.saveMeta(t), t); pageAdmin(t, 'draw'); };
   $('#drawAll').onclick = async () => {
     if (played && !confirm('Уже есть проведённые бои. Новая жеребьёвка сотрёт все результаты. Продолжить?')) return;
     drawAll(t); admDraw(t, el); bg(() => API.saveAllBrackets(t), t, 'Сетки не сохранились');
@@ -1519,7 +1627,8 @@ function admScreen(t, el) {
     <h3 class="sub" style="margin-top:22px">Ссылки для каждого татами</h3><div id="mc"></div>`;
   bindLinks(el, t);
   matCards(t, $('#mc'), 'all');
-}function pageScreen(t) {
+}
+function pageScreen(t) {
   document.body.classList.add('tablo'); document.title = `Табло · ${t.name}`;
   const n = Math.min(4, mats(t).length);
   let newsKey = null;
@@ -1534,7 +1643,7 @@ function admScreen(t, el) {
             <div class="scr-f aka ${st.winner === 'a' ? 'won' : ''}"><div><div class="nm">${esc(st.aka.name)}</div><div class="cl">${esc(st.aka.club || '')}${st.ac ? ` · <b>чуй ${st.ac}</b>` : ''}</div></div><div class="sc">${st.aw}</div></div>
             <div class="scr-f shiro ${st.winner === 'b' ? 'won' : ''}"><div><div class="nm">${esc(st.shiro.name)}</div><div class="cl">${esc(st.shiro.club || '')}${st.bc ? ` · <b>чуй ${st.bc}</b>` : ''}</div></div><div class="sc">${st.bw}</div></div>
             <div class="scr-time" data-mat="${m}">${st.winner ? `ПОБЕДА ${st.winner === 'a' ? 'АКА' : 'ШИРО'}` : fmtT(tRem(st.timer))}</div>`
-          : `<div class="scr-idle">Ожидание боя</div>`}
+          : `<div class="scr-idle">${matDone(nt, m) ? 'Все бои проведены ✓' : 'Ожидание боя'}</div>`}
           <div class="scr-next"><div class="lbl">Следующие</div>${q.map(x => `<div><b>${x.num}</b> ${esc(athlete(nt, x.m.a)?.name)} — ${esc(athlete(nt, x.m.b)?.name)}</div>`).join('') || '<div class="muted">—</div>'}</div></div>`;
       }).join('')}`;
     // бегущую строку перерисовываем только когда меняются объявления — иначе она бы дёргалась
@@ -1830,7 +1939,7 @@ async function pageJudge(t0, mat) {
         ${side('b', 'ШИРО')}</div>
       ${st.winner ? `<div class="res-bar"><div><b style="font-size:20px">Победа ${st.winner === 'a' ? 'АКА' : 'ШИРО'}: ${esc((st.winner === 'a' ? st.aka : st.shiro).name)}</b><div class="muted">${HOW[st.how] || ''}</div></div>
         <div class="row">${committed ? `<span class="badge reg">Записано в сетку</span><button class="btn btn-red" data-a="next">Следующий бой →</button>` : `<button class="btn btn-ghost" data-a="cancel">Отменить</button><button class="btn btn-red" data-a="commit">Записать результат</button>`}</div></div>` : ''}`
-      : `<div class="card" style="text-align:center;padding:48px"><h3>Нет текущего боя</h3><p class="muted">${q.length ? 'Выберите бой из очереди справа или начните следующий.' : (Object.keys(t.brackets || {}).length ? 'Все бои на этом татами проведены.' : 'Сначала проведите жеребьёвку.')}</p>${q.length ? `<button class="btn btn-red" data-a="next">Начать бой ${q[0].num} →</button>` : ''}</div>`}
+      : `<div class="card" style="text-align:center;padding:48px"><h3>Нет текущего боя</h3><p class="muted">${q.length ? 'Выберите бой в очереди или начните следующий.' : (Object.keys(t.brackets || {}).length ? 'Все бои на этом татами проведены.' : 'Сначала проведите жеребьёвку.')}</p>${q.length ? `<button class="btn btn-red" data-a="next">Начать бой ${q[0].num} →</button>` : ''}</div>`}
       </div>
       <div><h3>Очередь · ${q.length}</h3><div class="queue">${q.map(x => `<div class="qi ${st && st.mid === x.m.id ? 'cur' : ''}" data-mid="${x.m.id}"><b>${x.num}</b>${esc(catName(x.c))} · ${roundName(x.r, x.last)}<span class="vs"><span class="red">${esc(athlete(t, x.m.a)?.name)}</span> — ${esc(athlete(t, x.m.b)?.name)}</span></div>`).join('') || '<p class="muted">Пусто</p>'}</div></div>
     </div></div>`;
@@ -1859,7 +1968,7 @@ function pageTablo(t, mat) {
     if (!st) {
       const q = matQueue(nt, mat).filter(x => x.m.a && x.m.b && !x.m.w).slice(0, 3);
       app.innerHTML = `<div class="tb"><div class="tb-top"><span>ТАТАМИ <b>${mat}</b></span><span>${esc(nt.name)}</span></div>
-        <div class="tb-wait"><h1>ТАТАМИ ${mat}</h1>${q.length ? `<div>Следующие бои:</div>${q.map(x => `<div><b style="color:#fff">${x.num}</b> · ${esc(athlete(nt, x.m.a)?.name)} — ${esc(athlete(nt, x.m.b)?.name)}</div>`).join('')}` : '<div>Ожидание боя</div>'}</div></div><a class="btn btn-xs tb-exit" href="#/t/${t.id}/live">✕</a>`;
+        <div class="tb-wait"><h1>ТАТАМИ ${mat}</h1>${q.length ? `<div>Следующие бои:</div>${q.map(x => `<div><b style="color:#fff">${x.num}</b> · ${esc(athlete(nt, x.m.a)?.name)} — ${esc(athlete(nt, x.m.b)?.name)}</div>`).join('')}` : `<div>${matDone(nt, mat) ? 'Все бои на этом татами проведены ✓' : 'Ожидание боя'}</div>`}</div></div><a class="btn btn-xs tb-exit" href="#/t/${t.id}/live">✕</a>`;
       return;
     }
     const sd = (s, tag) => { const p = s === 'a' ? st.aka : st.shiro; return `<div class="tb-side ${s === 'a' ? 'aka' : 'shiro'}"><div><div class="tb-tag">${tag}</div><div class="tb-name">${esc(p.name)}</div><div class="tb-club">${esc(p.club)}</div></div><div class="tb-score">${st[s + 'w']}</div>${pen(st[s + 'c'])}</div>`; };
