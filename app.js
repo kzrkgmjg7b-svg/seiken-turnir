@@ -1066,11 +1066,13 @@ function bindPhoto(t, redraw) {
     msg('Загружаю…'); $('#phFile').closest('label').classList.add('dis');
     try {
       const blob = await shrinkImage(file);
-      const old = t.photo, url = await API.uploadPhoto(t, blob);
-      t.photo = url; await API.saveMeta(t);
+      const old = t.photo, step = (n, p) => p.catch(e => { console.error('photo ' + n, e); throw new Error(`${errText(e)} (шаг: ${n}; ${e?.message || e})`); });
+      const url = await step('хранилище', API.uploadPhoto(t, blob));
+      t.photo = url;
+      try { await step('турнир', API.saveMeta(t)); } catch (e) { t.photo = old; API.removePhoto(url).catch(() => { }); throw e; }
       if (old && old !== url) API.removePhoto(old).catch(() => { });
       redraw();
-    } catch (err) { msg('Фото не загружено: ' + errText(err)); $('#phFile')?.closest('label').classList.remove('dis'); }
+    } catch (err) { msg('Фото не загружено: ' + (err?.message || errText(err))); $('#phFile')?.closest('label').classList.remove('dis'); }
   };
   if ($('#phDel')) $('#phDel').onclick = () => {
     if (!confirm('Убрать фото турнира?')) return;
