@@ -63,6 +63,7 @@ function errText(e) {
   if (/not confirmed/i.test(m)) return 'E-mail ещё не подтверждён — откройте письмо от Supabase';
   if (/rate limit|too many/i.test(m)) return 'Слишком много попыток, подождите немного';
   if (/row-level security|permission denied/i.test(m)) return 'Нет прав на это действие';
+  if (/t_revoke_key/i.test(m)) return 'В базе нет функции отмены ключей: запустите файл turnir-обновление-ключи.sql в Supabase (SQL Editor)';
   if (/does not exist|Could not find the table|schema cache/i.test(m)) return 'База ещё не настроена: запустите файл turnir-setup.sql в Supabase (SQL Editor)';
   if (/Failed to fetch|NetworkError/i.test(m)) return 'Нет связи с сервером. Проверьте интернет';
   return m || 'Неизвестная ошибка';
@@ -278,7 +279,13 @@ const SupaAPI = {
   saveProfile: p => Q(sb.from('t_profiles').update({ full_name: p.full_name, club: p.club, phone: p.phone }).eq('id', ME.user.id)),
   redeemKey: k => Q(sb.rpc('t_redeem_key', { k })),
   createKey: note => Q(sb.rpc('t_create_key', { note })),
-  myKeys: () => Q(sb.from('t_org_keys').select('*').order('created_at', { ascending: false })),
+  async myKeys() {
+    const ks = await Q(sb.from('t_org_keys').select('*').order('created_at', { ascending: false }));
+    const ids = ks.map(k => k.used_by).filter(Boolean);
+    if (ids.length) { const ps = await Q(sb.from('t_profiles').select('id,full_name,club').in('id', ids)).catch(() => []); ks.forEach(k => k.who = ps.find(p => p.id === k.used_by)); }
+    return ks;
+  },
+  revokeKey: k => Q(sb.rpc('t_revoke_key', { k })),
 };
 
 /* ---------- Демо-режим (всё в этом браузере) ---------- */
@@ -321,7 +328,7 @@ const LocalAPI = {
   async saveProfile(p) { LDB.ld(); const u = LDB.data.users.find(x => x.id === ME.user.id); Object.assign(u.profile, { full_name: p.full_name, club: p.club, phone: p.phone }); LDB.save(); },
   async redeemKey(k) {
     LDB.ld(); k = k.trim().toUpperCase();
-    const key = LDB.data.keys.find(x => x.key === k && !x.used_by); if (!key) return false;
+    const key = LDB.data.keys.find(x => x.key === k && !x.used_by && !x.revoked_at); if (!key) return false;
     key.used_by = ME.user.id; key.used_at = new Date().toISOString();
     LDB.data.users.find(x => x.id === ME.user.id).profile.role = 'organizer'; LDB.save(); return true;
   },
@@ -330,7 +337,15 @@ const LocalAPI = {
     const key = `ORG-${h.slice(0, 4)}-${h.slice(4, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}`;
     LDB.data.keys.push({ key, note, created_by: ME.user.id, used_by: null, created_at: new Date().toISOString() }); LDB.save(); return key;
   },
-  async myKeys() { LDB.ld(); return LDB.data.keys.filter(k => k.created_by === ME.user.id).slice().reverse(); },
+  async myKeys() { LDB.ld(); return LDB.data.keys.filter(k => k.created_by === ME.user.id).map(k => ({ ...k, who: LDB.data.users.find(u => u.id === k.used_by)?.profile })).reverse(); },
+  async revokeKey(k) {
+    LDB.ld(); const key = LDB.data.keys.find(x => x.key === k && x.created_by === ME.user.id);
+    if (!key) throw new Error('Ключ не найден'); if (key.revoked_at) return 'already';
+    key.revoked_at = new Date().toISOString();
+    let res = 'revoked';
+    if (key.used_by && key.used_by !== ME.user.id) { const u = LDB.data.users.find(x => x.id === key.used_by); if (u) u.profile.role = 'coach'; res = 'demoted'; }
+    LDB.save(); return res;
+  },
 };
 const API = MODE === 'supa' ? SupaAPI : LocalAPI;
 
@@ -531,7 +546,18 @@ async function pageAccount() {
   };
   const drawKeys = async () => {
     const ks = await API.myKeys().catch(() => []);
-    $('#keys').innerHTML = ks.length ? `<table class="tbl"><thead><tr><th>Ключ</th><th>Для кого</th><th>Статус</th></tr></thead><tbody>${ks.map(k => `<tr><td><code>${esc(k.key)}</code></td><td>${esc(k.note)}</td><td>${k.used_by ? '<span class="muted">использован</span>' : '<span class="red">свободен</span>'}</td></tr>`).join('')}</tbody></table>` : '';
+    const status = k => k.revoked_at ? '<span class="muted">отменён</span>'
+      : k.used_by ? `<span style="color:#4ee08a">организатор</span>${k.who ? `<div class="muted" style="font-size:12px">${esc(k.who.full_name)}${k.who.club ? ' · ' + esc(k.who.club) : ''}</div>` : ''}`
+      : '<span class="red">свободен</span>';
+    $('#keys').innerHTML = ks.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Ключ</th><th>Для кого</th><th>Статус</th><th></th></tr></thead><tbody>${ks.map(k => `<tr data-key="${esc(k.key)}"><td><code>${esc(k.key)}</code></td><td>${esc(k.note)}</td><td>${status(k)}</td><td>${k.revoked_at ? '' : `<button class="btn btn-xs" data-rev>${k.used_by ? 'Забрать права' : 'Отменить'}</button>`}</td></tr>`).join('')}</tbody></table></div>` : '';
+    $$('#keys [data-rev]').forEach(b => b.onclick = async () => {
+      const k = ks.find(x => x.key === b.closest('tr').dataset.key);
+      const who = k.who?.full_name || k.note || 'этот человек';
+      if (!confirm(k.used_by ? `Забрать права организатора у «${who}»?\nОн снова станет обычным тренером и не сможет управлять своими турнирами (турниры останутся на сайте).` : `Отменить ключ ${k.key}? Он перестанет работать.`)) return;
+      b.disabled = true;
+      await safe(API.revokeKey(k.key), 'Не получилось').catch(() => { });
+      drawKeys();
+    });
   };
   if ($('#kgen')) { drawKeys(); $('#kgen').onclick = async () => { const k = await safe(API.createKey($('#knote').value.trim())); $('#knote').value = ''; await drawKeys(); prompt('Ключ создан. Скопируйте и отправьте организатору:', k); }; }
   const mine = await API.myEntries().catch(() => []);
