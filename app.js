@@ -307,6 +307,7 @@ const CFG = window.TURNIR_CONFIG || {};
 const MODE = CFG.SUPABASE_URL && CFG.SUPABASE_KEY && window.supabase?.createClient && !/[?&]local\b/.test(location.search) ? 'supa' : 'local';
 const KEY = 'seiken-turnir-v2', LIVE = 'seiken-live-v2';
 const bc = ('BroadcastChannel' in window) ? new BroadcastChannel('seiken-live') : null;
+let JUDGE = null; // судья по ссылке татами: { tid, mat, tok }
 let ME = null;   // { user:{id,email}, profile:{role,full_name,club,phone} }
 const isAdmin = () => ME?.profile?.role === 'admin';   // главный: создаёт и отменяет ключи
 const isOrg = () => ME?.profile?.role === 'organizer' || isAdmin();
@@ -395,13 +396,18 @@ const SupaAPI = {
     if (tid) q = q.eq('tournament_id', tid);
     return (await Q(q)).map(r => ({ ...rowA(r), tid: r.tournament_id }));
   },
-  saveBracket: (t, cid) => Q(sb.from('t_brackets').upsert({ tournament_id: t.id, cat_id: cid, data: t.brackets[cid] })),
+  saveBracket: (t, cid) => JUDGE && JUDGE.tid === t.id
+    ? Q(sb.rpc('t_judge_bracket', { p_tid: t.id, p_mat: JUDGE.mat, p_tok: JUDGE.tok, p_cat: cid, p_data: t.brackets[cid] }))
+    : Q(sb.from('t_brackets').upsert({ tournament_id: t.id, cat_id: cid, data: t.brackets[cid] })),
+  matTokens: async tid => Object.fromEntries((await Q(sb.from('t_mat_tokens').select('mat,token').eq('tournament_id', tid))).map(r => [r.mat, r.token])),
+  setMatToken: (tid, mat, token) => Q(sb.from('t_mat_tokens').upsert({ tournament_id: tid, mat, token })),
+  judgeOk: async (tid, mat, tok) => !!(await Q(sb.rpc('t_judge_ok', { p_tid: tid, p_mat: mat, p_tok: tok }))),
   async saveAllBrackets(t) {
     await Q(sb.from('t_brackets').delete().eq('tournament_id', t.id));
     const rows = Object.entries(t.brackets).map(([cid, data]) => ({ tournament_id: t.id, cat_id: cid, data }));
     if (rows.length) await Q(sb.from('t_brackets').insert(rows));
   },
-  setLive(tid, mat, v) { liveChain = liveChain.then(() => Q(sb.from('t_live').upsert({ tournament_id: tid, mat, state: v, updated_at: new Date().toISOString() }))).catch(e => console.warn('live', e)); },
+  setLive(tid, mat, v) { liveChain = liveChain.then(() => JUDGE && JUDGE.tid === tid ? Q(sb.rpc('t_judge_live', { p_tid: tid, p_mat: JUDGE.mat, p_tok: JUDGE.tok, p_state: v })) : Q(sb.from('t_live').upsert({ tournament_id: tid, mat, state: v, updated_at: new Date().toISOString() }))).catch(e => console.warn('live', e)); },
   async getLive(tid) { const out = {}; (await Q(sb.from('t_live').select('*').eq('tournament_id', tid))).forEach(r => out[r.mat] = r.state); return out; },
   // --- вход ---
   async me() {
@@ -458,6 +464,9 @@ const LocalAPI = {
   async myEntries(tid) { return LDB.data.tournaments.filter(t => !tid || t.id === tid).flatMap(t => t.athletes.filter(a => a.coachId === ME.user.id).map(a => ({ ...a, tid: t.id }))); },
   saveBracket: localDone, saveAllBrackets: localDone,
   setLive() { }, async getLive() { return {}; },
+  async matTokens(tid) { try { return JSON.parse(localStorage.getItem('jtok:' + tid)) || {}; } catch (e) { return {}; } },
+  async setMatToken(tid, mat, token) { const m = await this.matTokens(tid); m[mat] = token; localStorage.setItem('jtok:' + tid, JSON.stringify(m)); },
+  async judgeOk(tid, mat, tok) { return (await this.matTokens(tid))[mat] === tok; },
   async me() {
     LDB.ld(); const id = localStorage.getItem('seiken-session'); const u = LDB.data.users.find(x => x.id === id);
     return u ? { user: { id: u.id, email: u.email }, profile: u.profile } : null;
@@ -575,7 +584,7 @@ let PAGE = {}, timers = [], navId = 0;
 const app = $('#app');
 async function route() {
   const my = ++navId;
-  timers.forEach(clearInterval); timers = []; PAGE = {}; document.onkeydown = null;
+  timers.forEach(clearInterval); timers = []; PAGE = {}; document.onkeydown = null; JUDGE = null;
   document.body.classList.remove('tablo'); document.title = `${SITE.brand} — турниры по каратэ`;
   const p = (location.hash.slice(1) || '/').split('/').filter(Boolean).map(decodeURIComponent);
   if (!Store.loaded) app.innerHTML = `<section class="wrap"><p class="muted">Загрузка…</p></section>`;
@@ -602,7 +611,14 @@ async function route() {
   if (p[0] === 'tablo' && t) return pageTablo(t, p[2] || 'A');
   if (p[0] === 'screen' && t) return pageScreen(t);
   if (p[0] === 'admin' && !p[1]) return pageAdminList();
-  if ((p[0] === 'admin' || p[0] === 'judge') && t) {
+  if (p[0] === 'judge' && t && p[3]) {   // пульт по секретной ссылке — без входа в аккаунт
+    const ok = await API.judgeOk(t.id, p[2], p[3]).catch(() => false);
+    if (my !== navId) return;
+    if (!ok) { app.innerHTML = `<section class="wrap" style="max-width:560px"><h2>Ссылка пульта не работает</h2><p class="muted">Возможно, организатор выдал новую ссылку. Попросите у него актуальную ссылку или QR-код для татами ${esc(p[2])}.</p><a class="btn" href="#/t/${t.id}">Страница турнира</a></section>`; return; }
+    JUDGE = { tid: t.id, mat: p[2], tok: p[3] };
+    if (MODE === 'supa') { t = (await Store.refreshT(t.id, true).catch(() => null)) || t; if (my !== navId) return; }
+    return pageJudge(t, p[2]);
+  }  if ((p[0] === 'admin' || p[0] === 'judge') && t) {
     if (!ME) return needLogin('Войдите как организатор.');
     if (!isOwner(t)) return noAccess();
     return p[0] === 'admin' ? pageAdmin(t, p[2] || 'main') : pageJudge(t, p[2] || 'A');
@@ -1357,13 +1373,85 @@ function adminMatch(t, c, r, k, done) {
     $('#wb').onclick = async () => { close(); await setResult(t, c.id, r, k, 'b', { aw: 0, bw: 0, how: 'manual' }); done(); };
   }
 }
-function admMats(t, el) {
-  el.innerHTML = `<p class="muted">Откройте пульт судьи на ноутбуке/планшете секретаря (нужно войти под вашим аккаунтом организатора), а табло — на телевизоре или проекторе (во весь экран: клавиша F). Табло можно открыть на любом устройстве — оно обновляется через интернет. Если табло на том же ноутбуке (второй монитор) — обновляется мгновенно.</p>
-  <div class="grid">${mats(t).map(m => { const q = matQueue(t, m); const left = q.filter(x => !x.m.w).length; return `<div class="card"><h3>Татами ${m}</h3><p class="muted">${t.categories.filter(c => c.mat === m && catAth(t, c.id).length).length} категорий · осталось боёв: ${left} из ${q.length}</p>
-    <div class="row"><a class="btn btn-red btn-sm" href="#/judge/${t.id}/${m}" target="_blank">Пульт судьи</a><a class="btn btn-sm" href="#/tablo/${t.id}/${m}" target="_blank">Табло зала</a></div></div>`; }).join('')}</div>
-  <p class="muted" style="margin-top:18px">Распределить категории по татами можно во вкладке «Категории» (столбец «Татами»).</p>`;
+/* ---------- Ссылки татами: пульт судьи (секретный), табло, QR ---------- */
+let qrLib = null;
+function loadQR() {
+  return qrLib ||= new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = 'https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js'; sc.onload = () => ok(window.qrcode); sc.onerror = () => { qrLib = null; no(new Error('QR-код не загрузился, проверьте интернет')); }; document.head.appendChild(sc); });
 }
-
+async function qrSVG(text, cell = 6) { const qr = (await loadQR())(0, 'M'); qr.addData(text); qr.make(); return qr.createSvgTag({ cellSize: cell, margin: 2, scalable: true }); }
+const siteBase = () => location.href.split('#')[0];
+const newToken = () => [...crypto.getRandomValues(new Uint8Array(18))].map(b => (b % 36).toString(36)).join('');
+const ICO_L = {
+  copy: SI('<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>'),
+  qr: SI('<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 20h4v-3"/>'),
+  open: SI('<path d="M14 3h7v7M21 3l-9 9M19 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5"/>'),
+};
+function linkRow(kind, title, hint, url, extra = '') {
+  return `<div class="lk lk-${kind}"><div class="lk-h"><b>${title}</b><span class="muted">${hint}</span></div>
+    <div class="lk-row"><input readonly value="${esc(url)}" onclick="this.select()"><button class="btn btn-xs" data-cp="${esc(url)}" title="Скопировать">${ICO_L.copy}<span>Копировать</span></button>
+    <button class="btn btn-xs" data-qr="${esc(url)}" data-tt="${esc(title)}" title="QR-код">${ICO_L.qr}<span>QR</span></button><a class="btn btn-xs" href="${esc(url)}" target="_blank" title="Открыть">${ICO_L.open}</a></div>${extra}</div>`;
+}
+function bindLinks(root, t) {
+  $$('[data-cp]', root).forEach(b => b.onclick = async () => {
+    try { await navigator.clipboard.writeText(b.dataset.cp); } catch (_) { prompt('Скопируйте ссылку:', b.dataset.cp); return; }
+    const sp = b.querySelector('span'), o = sp.textContent; sp.textContent = 'Скопировано ✓'; b.classList.add('ok'); setTimeout(() => { sp.textContent = o; b.classList.remove('ok'); }, 1600);
+  });
+  $$('[data-qr]', root).forEach(b => b.onclick = () => showQR(t, b.dataset.tt, b.dataset.qr));
+}
+async function showQR(t, title, url) {
+  const md = $('#modal');
+  md.innerHTML = `<div class="card qrbox"><div class="dset-h" style="padding:0 0 12px;border:0"><h3>${esc(title)}</h3><button class="x" id="qcl">×</button></div>
+    <div class="qr" id="qr"><p class="muted">Загрузка…</p></div>
+    <p class="muted" style="font-size:13px;text-align:center;margin:10px 0">Наведите камеру телефона на код — ссылка откроется сама.</p>
+    <div class="row" style="justify-content:center"><a class="btn btn-sm" target="_blank" href="https://wa.me/?text=${encodeURIComponent(title + ' — ' + t.name + ':\n' + url)}">Отправить в WhatsApp</a>${navigator.share ? '<button class="btn btn-sm" id="qsh">Поделиться</button>' : ''}<button class="btn btn-sm btn-ghost" id="qpr">Распечатать</button></div></div>`;
+  md.hidden = false;
+  const close = () => { md.hidden = true; md.innerHTML = ''; md.onclick = null; };
+  md.onclick = e => { if (e.target === md) close(); }; $('#qcl').onclick = close;
+  if ($('#qsh')) $('#qsh').onclick = () => navigator.share({ title, text: title + ' — ' + t.name, url }).catch(() => { });
+  let svg = ''; try { svg = await qrSVG(url); $('#qr').innerHTML = svg; } catch (e) { $('#qr').innerHTML = `<div class="note">${esc(e.message)}</div>`; }
+  $('#qpr').onclick = () => { const w = window.open('', '_blank'); if (!w) return; w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>body{font-family:Arial,sans-serif;text-align:center;padding:40px}svg{width:110mm;height:110mm}h1{font-size:34pt;margin:0 0 6px}p{color:#555;font-size:14pt}</style></head><body><p>${esc(t.name)}</p><h1>${esc(title)}</h1>${svg}<p>Наведите камеру телефона на QR-код</p><script>onload=()=>print()<\/script></body></html>`); w.document.close(); };
+}
+async function matCards(t, el, mode) {
+  el.innerHTML = `<p class="muted">Загрузка ссылок…</p>`;
+  let toks = {}, noSql = false;
+  try {
+    toks = await API.matTokens(t.id);
+    for (const m of mats(t)) if (!toks[m]) { toks[m] = newToken(); await API.setMatToken(t.id, m, toks[m]); }
+  } catch (e) { noSql = true; }
+  const base = siteBase();
+  const draw = () => {
+    el.innerHTML = (noSql ? `<div class="note" style="margin-bottom:14px">Секретные ссылки пульта ещё не включены: запустите в Supabase файл <b>turnir-обновление-пульт.sql</b>. Пока пульт открывается только под вашим аккаунтом организатора.</div>` : '')
+      + `<div class="mats">${mats(t).map(m => {
+        const q = matQueue(t, m), left = q.filter(x => !x.m.w).length, st = Live.get(t.id, m), ncat = t.categories.filter(c => c.mat === m && catAth(t, c.id).length).length;
+        const now = st && st.aka ? `<span class="mlive"><i></i>Сейчас бой ${esc(st.num || '')}: <b class="red">${esc(st.aka.name)}</b> — <b>${esc(st.shiro.name)}</b>${st.winner ? ' · завершён' : ''}</span>` : `<span class="muted">Сейчас боя нет</span>`;
+        const judge = noSql ? `${base}#/judge/${t.id}/${m}` : `${base}#/judge/${t.id}/${m}/${toks[m]}`;
+        return `<div class="mat-card"><div class="mat-h"><div class="mat-l">${m}</div><div><h3>Татами ${m}</h3><div class="muted" style="font-size:13px">${ncat} ${plural(ncat, 'категория', 'категории', 'категорий')} · осталось ${left} из ${q.length} боёв</div></div></div>
+          <div class="mat-now">${now}</div>
+          ${mode !== 'screen' ? linkRow('judge', `Пульт судьи · татами ${m}`, noSql ? 'нужен вход организатора' : '🔒 только для судьи этого татами, без входа в аккаунт', judge, noSql ? '' : `<button class="linkbtn lk-new" data-new="${m}">Выдать новую ссылку (старая перестанет работать)</button>`) : ''}
+          ${linkRow('tablo', `Табло татами ${m}`, 'для зрителей — на телевизор у татами', `${base}#/tablo/${t.id}/${m}`)}</div>`;
+      }).join('')}</div>`;
+    bindLinks(el, t);
+    $$('[data-new]', el).forEach(b => b.onclick = async () => {
+      if (!confirm(`Выдать новую ссылку для татами ${b.dataset.new}? Старая ссылка и старый QR-код перестанут работать.`)) return;
+      const tok = newToken();
+      try { await API.setMatToken(t.id, b.dataset.new, tok); toks[b.dataset.new] = tok; draw(); } catch (e) { alert(errText(e)); }
+    });
+  };
+  draw();
+  PAGE.onExt = k => { if (k === 'live' && el.isConnected) draw(); };
+  livePoll(t.id, 4000);
+}
+function howTo(open) {
+  return `<details class="howto" ${open ? 'open' : ''}><summary>Как это работает? (простыми словами)</summary><ol>
+    <li><b>Пульт судьи</b> — у каждого татами своя ссылка. Отправьте её секретарю татами в WhatsApp или дайте отсканировать QR-код. Он открывает её на телефоне, планшете или ноутбуке — <b>без регистрации и пароля</b> — и ведёт бои: время, ваза-ари, чуй, победа. Ссылка работает только для своего татами.</li>
+    <li><b>Табло татами</b> — большой счёт для зрителей. Откройте ссылку на телевизоре или ноутбуке у татами и нажмите <b>F</b> (полный экран). Всё, что нажимает судья, сразу видно на табло.</li>
+    <li><b>Общее табло турнира</b> — все татами на одном экране + бегущая строка с объявлениями. Для большого экрана у входа в зал.</li>
+    <li>Если ссылка пульта попала не тому человеку — нажмите «Выдать новую ссылку», и старая перестанет работать.</li></ol></details>`;
+}
+function admMats(t, el) {
+  el.innerHTML = howTo(true) + `<div id="mc"></div><p class="muted" style="margin-top:18px;font-size:14px">Какие категории на каком татами — меняется во вкладке «Категории» (столбец «Татами»).</p>`;
+  matCards(t, $('#mc'), 'mats');
+}
 /* ---------- Протокол боёв ---------- */
 const HOW_TXT = { waza: 'ваза-ари авасэтэ иппон', ippon: 'иппон', hantei: 'решение судей', shikkaku: 'дисквалификация соперника', manual: 'вручную' };
 function protocolRows(t) {
@@ -1421,19 +1509,17 @@ function admProtocol(t, el) {
 
 /* ---------- Табло турнира (все татами на одном экране) ---------- */
 function admScreen(t, el) {
+  const url = siteBase() + `#/screen/${t.id}`;
   el.innerHTML = `<div class="box screen-promo"><div>
       <h3>Общее табло турнира</h3>
-      <p class="muted">Все татами на одном экране: кто сейчас дерётся, счёт и время, следующие бои, свежие объявления бегущей строкой. Откройте на телевизоре или проекторе у входа в зал — нажмите <b>F</b> для полного экрана. Обновляется само.</p>
-      <div class="row"><a class="btn btn-red" href="#/screen/${t.id}" target="_blank">Открыть табло турнира ↗</a><button class="btn btn-sm" id="cpy">Скопировать ссылку</button></div></div>
+      <p class="muted">Все татами на одном экране: кто сейчас дерётся, счёт и время, следующие бои, объявления бегущей строкой. Откройте на телевизоре или проекторе у входа в зал и нажмите <b>F</b> для полного экрана. Обновляется само.</p>
+      ${linkRow('screen', 'Общее табло турнира', 'одна ссылка на весь турнир', url)}</div>
       <div class="screen-mini">${mats(t).map(m => `<div><b>${m}</b></div>`).join('')}</div></div>
-    <h3 class="sub" style="margin-top:28px">Табло отдельных татами</h3>
-    <div class="grid">${mats(t).map(m => `<div class="card"><h3>Татами ${m}</h3><p class="muted" style="font-size:14px">Большой счёт для зрителей у татами.</p><a class="btn btn-sm" href="#/tablo/${t.id}/${m}" target="_blank">Табло татами ${m} ↗</a></div>`).join('')}</div>`;
-  $('#cpy').onclick = async e => {
-    const url = location.href.split('#')[0] + `#/screen/${t.id}`;
-    try { await navigator.clipboard.writeText(url); e.target.textContent = 'Скопировано ✓'; } catch (_) { prompt('Ссылка на табло:', url); }
-  };
-}
-function pageScreen(t) {
+    ${howTo(false)}
+    <h3 class="sub" style="margin-top:22px">Ссылки для каждого татами</h3><div id="mc"></div>`;
+  bindLinks(el, t);
+  matCards(t, $('#mc'), 'all');
+}function pageScreen(t) {
   document.body.classList.add('tablo'); document.title = `Табло · ${t.name}`;
   const n = Math.min(4, mats(t).length);
   let newsKey = null;
@@ -1733,8 +1819,8 @@ async function pageJudge(t0, mat) {
       <button data-a="c" data-s="${s}" data-d="1">+ Чуй</button><button data-a="c" data-s="${s}" data-d="-1">− Чуй</button>
       <button data-a="ippon" data-s="${s}">ИППОН</button><button data-a="win" data-s="${s}">Хантей</button></div></div>`; };
     app.innerHTML = `<div class="wrap"><div class="judge"><div>
-      <div class="jtop"><div><a class="muted" href="#/admin/${t.id}/mats">← ${esc(t.name)}</a><h2 style="font-size:26px;margin:4px 0 0">Пульт судьи · Татами ${mat}</h2></div>
-        <div class="row">${mats(t).map(x => `<a class="btn btn-xs ${x === mat ? 'btn-red' : ''}" href="#/judge/${t.id}/${x}">${x}</a>`).join('')}<a class="btn btn-sm" href="#/tablo/${t.id}/${mat}" target="_blank">Открыть табло ↗</a></div></div>
+      <div class="jtop"><div>${JUDGE ? `<span class="muted">${esc(t.name)}</span>` : `<a class="muted" href="#/admin/${t.id}/mats">← ${esc(t.name)}</a>`}<h2 style="font-size:26px;margin:4px 0 0">Пульт судьи · Татами ${mat}</h2></div>
+        <div class="row">${JUDGE ? '' : mats(t).map(x => `<a class="btn btn-xs ${x === mat ? 'btn-red' : ''}" href="#/judge/${t.id}/${x}">${x}</a>`).join('')}<a class="btn btn-sm" href="#/tablo/${t.id}/${mat}" target="_blank">Открыть табло ↗</a></div></div>
       ${st ? `<div class="muted" style="margin-bottom:10px"><b class="ink">${esc(st.num)}</b> · ${esc(st.cat)} · ${esc(st.round)}</div>
       <div class="jboard">${side('a', 'АКА')}
         <div class="jmid"><div class="jtime" id="jt">${fmtT(tRem(st.timer))}</div>
