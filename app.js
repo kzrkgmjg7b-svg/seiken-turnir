@@ -190,7 +190,8 @@ const MODE = CFG.SUPABASE_URL && CFG.SUPABASE_KEY && window.supabase?.createClie
 const KEY = 'seiken-turnir-v2', LIVE = 'seiken-live-v2';
 const bc = ('BroadcastChannel' in window) ? new BroadcastChannel('seiken-live') : null;
 let ME = null;   // { user:{id,email}, profile:{role,full_name,club,phone} }
-const isOrg = () => ME?.profile?.role === 'organizer';
+const isAdmin = () => ME?.profile?.role === 'admin';   // главный: создаёт и отменяет ключи
+const isOrg = () => ME?.profile?.role === 'organizer' || isAdmin();
 const isOwner = t => !!ME && isOrg() && (t.owner === ME.user.id || (MODE === 'local' && t.owner === 'demo'));
 
 const Store = {
@@ -281,8 +282,8 @@ const SupaAPI = {
   createKey: note => Q(sb.rpc('t_create_key', { note })),
   async myKeys() {
     const ks = await Q(sb.from('t_org_keys').select('*').order('created_at', { ascending: false }));
-    const ids = ks.map(k => k.used_by).filter(Boolean);
-    if (ids.length) { const ps = await Q(sb.from('t_profiles').select('id,full_name,club').in('id', ids)).catch(() => []); ks.forEach(k => k.who = ps.find(p => p.id === k.used_by)); }
+    const ids = [...new Set(ks.flatMap(k => [k.used_by, k.created_by]).filter(Boolean))];
+    if (ids.length) { const ps = await Q(sb.from('t_profiles').select('id,full_name,club').in('id', ids)).catch(() => []); ks.forEach(k => { k.who = ps.find(p => p.id === k.used_by); k.by = ps.find(p => p.id === k.created_by); }); }
     return ks;
   },
   revokeKey: k => Q(sb.rpc('t_revoke_key', { k })),
@@ -330,20 +331,23 @@ const LocalAPI = {
     LDB.ld(); k = k.trim().toUpperCase();
     const key = LDB.data.keys.find(x => x.key === k && !x.used_by && !x.revoked_at); if (!key) return false;
     key.used_by = ME.user.id; key.used_at = new Date().toISOString();
-    LDB.data.users.find(x => x.id === ME.user.id).profile.role = 'organizer'; LDB.save(); return true;
+    const pr = LDB.data.users.find(x => x.id === ME.user.id).profile;
+    pr.role = key.owner || pr.role === 'admin' ? 'admin' : 'organizer'; LDB.save(); return true;
   },
   async createKey(note) {
-    LDB.ld(); const h = (await sha(uid() + Math.random())).toUpperCase();
+    LDB.ld(); if (!isAdmin()) throw new Error('Ключи создаёт только главный организатор');
+    const h = (await sha(uid() + Math.random())).toUpperCase();
     const key = `ORG-${h.slice(0, 4)}-${h.slice(4, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}`;
     LDB.data.keys.push({ key, note, created_by: ME.user.id, used_by: null, created_at: new Date().toISOString() }); LDB.save(); return key;
   },
-  async myKeys() { LDB.ld(); return LDB.data.keys.filter(k => k.created_by === ME.user.id).map(k => ({ ...k, who: LDB.data.users.find(u => u.id === k.used_by)?.profile })).reverse(); },
+  async myKeys() { LDB.ld(); if (!isAdmin()) return []; return LDB.data.keys.map(k => ({ ...k, who: LDB.data.users.find(u => u.id === k.used_by)?.profile })).reverse(); },
   async revokeKey(k) {
-    LDB.ld(); const key = LDB.data.keys.find(x => x.key === k && x.created_by === ME.user.id);
+    LDB.ld(); if (!isAdmin()) throw new Error('Отменять ключи может только главный организатор');
+    const key = LDB.data.keys.find(x => x.key === k);
     if (!key) throw new Error('Ключ не найден'); if (key.revoked_at) return 'already';
     key.revoked_at = new Date().toISOString();
     let res = 'revoked';
-    if (key.used_by && key.used_by !== ME.user.id) { const u = LDB.data.users.find(x => x.id === key.used_by); if (u) u.profile.role = 'coach'; res = 'demoted'; }
+    if (key.used_by) { const u = LDB.data.users.find(x => x.id === key.used_by); if (u && u.profile.role === 'organizer') u.profile.role = 'coach'; res = 'demoted'; }
     LDB.save(); return res;
   },
 };
@@ -412,7 +416,7 @@ function seedDemo() {
   demoAthletes(b, 50); for (let i = 0; i < 6; i++) playAll(b, 1);
   const c = newTournament({ ...o, name: 'Открытый турнир «Весенний самурай»', date: '2027-04-18', deadline: '2027-04-10', place: 'Уточняется', status: 'reg', fee: '10 000 ₸', about: 'Приглашаем все клубы Восточного Казахстана. Заявки — через форму на сайте.' });
   LDB.data.tournaments.push(c, a, b);
-  LDB.data.keys.push({ key: 'DEMO-ORG-KEY', note: 'демо-ключ', created_by: null, used_by: null });
+  LDB.data.keys.push({ key: 'DEMO-ORG-KEY', note: 'демо-ключ главного', created_by: null, used_by: null, owner: true });
   LDB.data.seeded = true; LDB.save();
 }
 
@@ -522,17 +526,19 @@ async function pageAccount() {
   if (!ME) return needLogin('Войдите, чтобы открыть личный кабинет.');
   const p = ME.profile;
   app.innerHTML = `<div class="wrap phead"><span class="eyebrow">Личный кабинет</span><h1>${esc(p.full_name || ME.user.email)}</h1>
-    <div class="row"><span class="badge ${isOrg() ? 'live' : 'reg'}">${isOrg() ? 'Организатор' : 'Тренер'}</span><span class="muted">${esc(ME.user.email)}</span><button class="btn btn-xs btn-ghost" id="out">Выйти</button></div></div>
+    <div class="row"><span class="badge ${isOrg() ? 'live' : 'reg'}">${isAdmin() ? 'Главный организатор' : isOrg() ? 'Организатор' : 'Тренер'}</span><span class="muted">${esc(ME.user.email)}</span><button class="btn btn-xs btn-ghost" id="out">Выйти</button></div></div>
   <section class="wrap" style="padding-top:24px"><div class="fgrid" style="align-items:start">
     <form class="box" id="pf"><h3>Профиль</h3><div style="display:grid;gap:12px">
       <div><label>Ф.И.О.</label><input name="full_name" value="${esc(p.full_name)}"></div>
       <div><label>Клуб</label><input name="club" value="${esc(p.club)}"></div>
       <div><label>Телефон</label><input name="phone" value="${esc(p.phone)}"></div>
       <div class="row"><button class="btn btn-sm">Сохранить</button><span id="pmsg" class="muted"></span></div></div></form>
-    ${isOrg() ? `<div class="box"><h3>Организатор</h3><p class="muted" style="font-size:14px">Вы можете создавать турниры и проводить их. Чтобы дать доступ другому организатору — создайте для него ключ (один ключ = один человек).</p>
+    ${isAdmin() ? `<div class="box"><h3>Главный организатор</h3><p class="muted" style="font-size:14px">Только вы выдаёте ключи организаторам (один ключ = один человек) и можете отменить любой ключ. Другие организаторы ключи создавать не могут.</p>
       <div class="row"><a class="btn btn-red btn-sm" href="#/admin">Мои турниры</a></div>
       <div style="margin-top:16px"><label>Для кого ключ (заметка)</label><div class="row"><input id="knote" placeholder="например: Сенсей Ерлан, Семей" style="flex:1"><button class="btn btn-sm" id="kgen">Создать ключ</button></div></div>
       <div id="keys" style="margin-top:12px"></div></div>`
+    : isOrg() ? `<div class="box"><h3>Организатор</h3><p class="muted" style="font-size:14px">Вы можете создавать свои турниры и проводить их. Ключи для новых организаторов выдаёт главный организатор.</p>
+      <div class="row"><a class="btn btn-red btn-sm" href="#/admin">Мои турниры</a></div></div>`
       : `<form class="box" id="kf"><h3>Ключ организатора</h3><p class="muted" style="font-size:14px">Если вам выдали ключ организатора — введите его, и у вас появится доступ к созданию турниров.</p>
       <div class="row"><input name="key" placeholder="ORG-XXXX-XXXX-XXXX-XXXX" style="flex:1" required><button class="btn btn-sm">Активировать</button></div><div id="kmsg" style="margin-top:8px"></div></form>`}
   </div>
@@ -549,7 +555,7 @@ async function pageAccount() {
     const status = k => k.revoked_at ? '<span class="muted">отменён</span>'
       : k.used_by ? `<span style="color:#4ee08a">организатор</span>${k.who ? `<div class="muted" style="font-size:12px">${esc(k.who.full_name)}${k.who.club ? ' · ' + esc(k.who.club) : ''}</div>` : ''}`
       : '<span class="red">свободен</span>';
-    $('#keys').innerHTML = ks.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Ключ</th><th>Для кого</th><th>Статус</th><th></th></tr></thead><tbody>${ks.map(k => `<tr data-key="${esc(k.key)}"><td><code>${esc(k.key)}</code></td><td>${esc(k.note)}</td><td>${status(k)}</td><td>${k.revoked_at ? '' : `<button class="btn btn-xs" data-rev>${k.used_by ? 'Забрать права' : 'Отменить'}</button>`}</td></tr>`).join('')}</tbody></table></div>` : '';
+    $('#keys').innerHTML = ks.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Ключ</th><th>Для кого</th><th>Статус</th><th></th></tr></thead><tbody>${ks.map(k => `<tr data-key="${esc(k.key)}"><td><code>${esc(k.key)}</code></td><td>${esc(k.note)}${k.created_by && k.created_by !== ME.user.id ? `<div class="muted" style="font-size:12px">выдал: ${esc(k.by?.full_name || 'другой организатор')}</div>` : ''}</td><td>${status(k)}</td><td>${k.revoked_at || k.used_by === ME.user.id ? '' : `<button class="btn btn-xs" data-rev>${k.used_by ? 'Забрать права' : 'Отменить'}</button>`}</td></tr>`).join('')}</tbody></table></div>` : '';
     $$('#keys [data-rev]').forEach(b => b.onclick = async () => {
       const k = ks.find(x => x.key === b.closest('tr').dataset.key);
       const who = k.who?.full_name || k.note || 'этот человек';
@@ -887,7 +893,7 @@ function pageAdminList() {
   const ts = Store.data.tournaments.filter(isOwner).sort(byDate).reverse();
   app.innerHTML = `<div class="wrap phead"><span class="eyebrow">Кабинет организатора</span><h1>Мои турниры</h1>
   <div class="row" style="margin:18px 0 24px"><button class="btn btn-red" id="new">+ Создать турнир</button>
-  <button class="btn btn-sm" id="exp">Скачать резервную копию</button><a class="btn btn-sm btn-ghost" href="#/account">Ключи для организаторов</a></div>
+  <button class="btn btn-sm" id="exp">Скачать резервную копию</button>${isAdmin() ? `<a class="btn btn-sm btn-ghost" href="#/account">Ключи для организаторов</a>` : ''}</div>
   ${MODE === 'local' ? `<div class="note" style="margin-bottom:20px">Демо-режим: данные хранятся только в этом браузере.</div>` : ''}
   ${ts.length ? `<div class="grid">${ts.map(t => `<div class="card tcard"><div class="row" style="justify-content:space-between"><span class="badge ${t.status}">${STATUS[t.status]}</span><span class="muted">${fmtDate(t.date)}</span></div><h3>${esc(t.name)}</h3><div class="muted">${t.athletes.length} участников</div><div class="row"><a class="btn btn-sm btn-red" href="#/admin/${t.id}">Управлять</a><a class="btn btn-sm" href="#/t/${t.id}">Страница</a></div></div>`).join('')}</div>` : '<p class="muted">У вас пока нет турниров. Нажмите «Создать турнир».</p>'}</div><div style="height:40px"></div>`;
   $('#new').onclick = async () => {
