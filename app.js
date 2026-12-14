@@ -292,8 +292,18 @@ const Store = {
 /* ---------- Supabase ---------- */
 const sb = MODE === 'supa' ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_KEY, { auth: { storageKey: 'seiken-turnir-auth', persistSession: true } }) : null;
 const Q = async p => { const { data, error } = await p; if (error) throw error; return data; };
+// если в базе ещё нет новых колонок (photo, country) — сохраняем без них, чтобы ничего не ломалось
+async function safeRow(t, run) {
+  const r = tRow(t);
+  try { return await Q(run(r)); }
+  catch (e) {
+    const m = String(e?.message || ''), miss = ['photo', 'country'].filter(k => k in r && m.includes(k));
+    if (!miss.length) throw e;
+    miss.forEach(k => delete r[k]); return Q(run(r));
+  }
+}
 async function fetchAll(make) { let out = [], from = 0; for (; ;) { const d = await Q(make().range(from, from + 999)); out = out.concat(d); if (d.length < 1000) return out; from += 1000; } }
-const tRow = t => ({ id: t.id, owner: t.owner, name: t.name, date: t.date || null, city: t.city || '', place: t.place || '', deadline: t.deadline || null, fee: t.fee || '', status: t.status, mats: t.mats, duration: t.duration, ext: t.ext, about: t.about || '', categories: t.categories, ...(t.photo !== undefined ? { photo: t.photo || '' } : {}) });
+const tRow = t => ({ id: t.id, owner: t.owner, name: t.name, date: t.date || null, city: t.city || '', place: t.place || '', deadline: t.deadline || null, fee: t.fee || '', status: t.status, mats: t.mats, duration: t.duration, ext: t.ext, about: t.about || '', categories: t.categories, ...(t.photo !== undefined ? { photo: t.photo || '' } : {}), ...(t.country !== undefined ? { country: t.country || 'KZ' } : {}) });
 const rowT = r => ({ ...r, date: r.date || '', deadline: r.deadline || '', categories: r.categories || [], athletes: [], brackets: {} });
 const aRow = (t, a) => { const r = { id: a.id, tournament_id: t.id, name: a.name, birth: a.birth || null, gender: a.gender, weight: a.weight, kyu: a.kyu || '', club: a.club || '', coach_name: a.coach || '', cat_id: a.catId || null, app_id: a.app || null }; if (a.coachId) r.coach_id = a.coachId; return r; };
 const rowA = r => ({ id: r.id, name: r.name, birth: r.birth || '', age: r.age, gender: r.gender, weight: +r.weight, kyu: r.kyu, club: r.club, coach: r.coach_name, catId: r.cat_id, app: r.app_id, coachId: r.coach_id, at: r.created_at });
@@ -325,8 +335,8 @@ const SupaAPI = {
     t.athletes = E.map(rowA); B.forEach(b => t.brackets[b.cat_id] = b.data);
     return t;
   },
-  createT: t => Q(sb.from('t_tournaments').insert(tRow(t))),
-  saveMeta: t => Q(sb.from('t_tournaments').update(tRow(t)).eq('id', t.id)),
+  createT: t => safeRow(t, r => sb.from('t_tournaments').insert(r)),
+  saveMeta: t => safeRow(t, r => sb.from('t_tournaments').update(r).eq('id', t.id)),
   uploadPhoto: async (t, blob) => {
     const path = `/.jpg`;
     const { error } = await sb.storage.from('t-photos').upload(path, blob, { contentType: 'image/jpeg', cacheControl: '31536000' });
@@ -678,6 +688,11 @@ async function pageAccount() {
 /* ============================================================
    Общие куски
    ============================================================ */
+// страны и флаги (картинки флагов — flagcdn.com, на Windows эмодзи-флаги не показываются)
+const COUNTRIES = [['KZ', 'Казахстан'], ['RU', 'Россия'], ['KG', 'Кыргызстан'], ['UZ', 'Узбекистан'], ['TJ', 'Таджикистан'], ['TM', 'Туркменистан'], ['MN', 'Монголия'], ['CN', 'Китай'], ['AZ', 'Азербайджан'], ['GE', 'Грузия'], ['AM', 'Армения'], ['BY', 'Беларусь'], ['TR', 'Турция'], ['AE', 'ОАЭ']];
+const cCode = t => (t.country || 'KZ').toUpperCase();
+const cName = t => (COUNTRIES.find(c => c[0] === cCode(t)) || [, cCode(t)])[1];
+const flag = t => `<img class="flag" src="https://flagcdn.com/w40/${cCode(t).toLowerCase()}.png" alt="${esc(cName(t))}" title="${esc(cName(t))}" width="20" height="15" loading="lazy">`;
 const ICO = {
   pin: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>',
   cal: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>',
@@ -693,7 +708,8 @@ function tCard(t) {
     <div class="tc-top">${tMedia(t)}<span class="badge ${t.status}">${STATUS[t.status]}</span></div>
     <div class="tc-body">
       <h3 title="${esc(t.name)}">${esc(t.name)}</h3>
-      <div class="tc-meta">${ICO.pin}<span>${esc(t.city)}${t.place ? ', ' + esc(t.place) : ''}</span></div>
+      <div class="tc-meta">${flag(t)}<span>${esc(t.city)}${t.city ? ', ' : ''}${esc(cName(t))}</span></div>
+      ${t.place ? `<div class="tc-meta">${ICO.pin}<span>${esc(t.place)}</span></div>` : ''}
       <div class="tc-meta">${ICO.cal}<b>${fmtDate(t.date)}</b></div>
       ${s.ath ? `<div class="tc-meta">${ICO.users}<span>${s.ath} ${plural(s.ath, 'участник', 'участника', 'участников')} · ${s.clubs} ${plural(s.clubs, 'клуб', 'клуба', 'клубов')}</span></div>` : ''}
     </div>
@@ -784,7 +800,7 @@ function pageList() {
 function pageT(t, tab) {
   const tabs = [['info', 'О турнире'], ['reg', 'Подать заявку'], ['people', 'Участники'], ['brackets', 'Сетки'], ['live', 'Татами онлайн'], ['results', 'Итоги']];
   app.innerHTML = `<div class="wrap phead">
-    <div class="row"><span class="badge ${t.status}">${STATUS[t.status]}</span><span class="muted">${fmtDate(t.date)} · ${esc(t.city)}</span>${isOwner(t) ? `<a class="btn btn-xs" href="#/admin/${t.id}">Управлять турниром</a>` : ''}</div>
+    <div class="row"><span class="badge ${t.status}">${STATUS[t.status]}</span><span class="muted t-where">${fmtDate(t.date)} · ${flag(t)} ${esc(t.city)}, ${esc(cName(t))}</span>${isOwner(t) ? `<a class="btn btn-xs" href="#/admin/${t.id}">Управлять турниром</a>` : ''}</div>
     <h1 style="margin-top:12px">${esc(t.name)}</h1>
     <div class="tabs">${tabs.map(([k, l]) => `<a href="#/t/${t.id}/${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div>
     <div id="tab"></div></div>`;
@@ -801,7 +817,7 @@ function tabInfo(t, el) {
     <div class="stat"><b>${s.ath}</b><span>Участники</span></div><div class="stat"><b>${s.clubs}</b><span>Клубы</span></div>
     <div class="stat"><b>${s.cats}</b><span>Категории</span></div><div class="stat"><b>${s.fights}</b><span>Проведено боёв</span></div></div>
   <div class="fgrid">
-    <div class="box"><h3>Когда и где</h3><p><b>${fmtDate(t.date)}</b><br>${esc(t.city)}${t.place ? '<br>' + esc(t.place) : ''}</p>
+    <div class="box"><h3>Когда и где</h3><p><b>${fmtDate(t.date)}</b><br><span class="t-where">${flag(t)} ${esc(t.city)}, ${esc(cName(t))}</span>${t.place ? '<br>' + esc(t.place) : ''}</p>
       ${t.deadline ? `<p class="muted">Приём заявок до ${fmtDate(t.deadline)}</p>` : ''}${t.fee ? `<p>Стартовый взнос: <b>${esc(t.fee)}</b></p>` : ''}</div>
     <div class="box"><h3>О турнире</h3><p style="white-space:pre-line">${esc(t.about || 'Положение будет опубликовано позже.')}</p>
       <p class="muted">Бой: ${fmtT(t.duration * 1000)}, доп. время ${fmtT(t.ext * 1000)}. Татами: ${t.mats}.</p></div>
@@ -1094,7 +1110,8 @@ function bindPhoto(t, redraw) {
 function admMain(t, el) {
   const f = (k, l, type = 'text', extra = '') => `<div><label>${l}</label><input name="${k}" type="${type}" value="${esc(t[k])}" ${extra}></div>`;
   el.innerHTML = `${photoBox(t)}<form id="mf"><div class="box"><h3>Турнир</h3><div class="fgrid">
-    ${f('name', 'Название')}${f('date', 'Дата', 'date')}${f('city', 'Город')}${f('place', 'Место проведения')}${f('deadline', 'Заявки до', 'date')}${f('fee', 'Стартовый взнос')}
+    ${f('name', 'Название')}${f('date', 'Дата', 'date')}
+    <div><label>Страна</label><select name="country">${COUNTRIES.map(([k, v]) => `<option value="${k}" ${cCode(t) === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>${f('city', 'Город')}${f('place', 'Место проведения')}${f('deadline', 'Заявки до', 'date')}${f('fee', 'Стартовый взнос')}
     <div><label>Статус</label><select name="status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${t.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
     ${f('mats', 'Количество татами (1–4)', 'number', 'min=1 max=4')}${f('duration', 'Время боя, сек', 'number', 'min=30 step=15')}${f('ext', 'Доп. время, сек', 'number', 'min=0 step=15')}
     </div><p class="muted" style="font-size:14px;margin:12px 0 0">Статус «Регистрация открыта» — тренеры могут подавать и отзывать заявки. В остальных статусах заявки закрыты.</p>
