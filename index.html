@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SEIKEN — турниры по каратэ</title>
+<meta name="description" content="Турниры по каратэ киокушинкай: онлайн-заявки, жеребьёвка, сетки, пульт судьи, табло зала и итоги.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="hdr">
+  <div class="wrap hdr-in">
+    <a href="#/" class="logo"><img src="logo.jpg" alt=""><span><b id="brand">SEIKEN</b><small>турниры</small></span></a>
+    <nav class="nav" id="nav"></nav>
+  </div>
+</header>
+<main id="app"></main>
+<footer class="ftr">
+  <div class="wrap ftr-in">
+    <div><b>SEIKEN</b> · турниры по каратэ<br><span class="muted" id="ftr-org"></span></div>
+    <div class="ftr-links"><a href="#/tournaments">Турниры</a><a href="#/account">Кабинет</a><a id="ftr-wa" target="_blank" rel="noopener">WhatsApp</a></div>
+  </div>
+</footer>
+<div id="modal" class="modal" hidden></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="config.js?v=2"></script>
+<script src="app.js?v=2"></script>
+</body>
+</html>

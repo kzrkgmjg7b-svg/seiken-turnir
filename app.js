@@ -1,0 +1,1113 @@
+'use strict';
+/* ============================================================
+   НАСТРОЙКИ САЙТА — можно менять
+   ============================================================ */
+const SITE = {
+  brand: 'SEIKEN',
+  org: 'Toleukhanov «Seiken» Team',
+  city: 'Өскемен',
+  whatsapp: '77757068548',
+};
+
+/* ============================================================
+   Помощники
+   ============================================================ */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-3);
+const MATS = 'ABCD';
+const mats = t => MATS.slice(0, t.mats || 1).split('');
+const athlete = (t, id) => t.athletes.find(a => a.id === id);
+const catById = (t, id) => t.categories.find(c => c.id === id);
+const catAth = (t, cid) => t.athletes.filter(a => a.catId === cid);
+const STATUS = { soon: 'Скоро', reg: 'Регистрация открыта', live: 'Идёт турнир', done: 'Завершён' };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function shuffle(a) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+function normDate(s) {
+  s = String(s || '').trim();
+  let m = s.match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4})$/);
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  m = s.match(/^\d{4}-\d{2}-\d{2}/); return m ? m[0] : '';
+}
+function fmtDate(s) { if (!s) return ''; const [y, m, d] = s.split('-'); return `${d}.${m}.${y}`; }
+function ageAt(birth, date) {
+  const b = new Date(birth), d = date ? new Date(date) : new Date();
+  if (!birth || isNaN(b)) return null;
+  let a = d.getFullYear() - b.getFullYear();
+  if (d.getMonth() < b.getMonth() || (d.getMonth() === b.getMonth() && d.getDate() < b.getDate())) a--;
+  return a;
+}
+const ageOf = (t, a) => a.birth ? ageAt(a.birth, t.date) : (a.age ?? null);
+function normGender(s) { s = String(s || '').trim().toLowerCase(); if (!s) return ''; return /^(ж|д|f|w|дев)/.test(s) ? 'F' : 'M'; }
+function plural(n, a, b, c) { n = Math.abs(n) % 100; const n1 = n % 10; return n > 10 && n < 20 ? c : n1 > 1 && n1 < 5 ? b : n1 === 1 ? a : c; }
+function download(name, text, type) {
+  const blob = new Blob([text], { type }); const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const csv = L => '﻿' + L.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
+function tRem(tm) { return Math.max(0, tm.run ? tm.rem - (Date.now() - tm.at) : tm.rem); }
+function fmtT(ms) { const s = Math.ceil(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
+function beep() {
+  try {
+    const c = new (window.AudioContext || window.webkitAudioContext)(), o = c.createOscillator(), g = c.createGain();
+    o.frequency.value = 760; o.type = 'square'; g.gain.value = .2; o.connect(g); g.connect(c.destination); o.start();
+    setTimeout(() => { o.stop(); c.close(); }, 1100);
+  } catch (e) { }
+}
+function errText(e) {
+  const m = String(e?.message || e || '');
+  if (/Invalid login/i.test(m)) return 'Неверный e-mail или пароль';
+  if (/already registered|already been registered/i.test(m)) return 'Такой e-mail уже зарегистрирован — просто войдите';
+  if (/at least 6/i.test(m)) return 'Пароль — минимум 6 символов';
+  if (/not confirmed/i.test(m)) return 'E-mail ещё не подтверждён — откройте письмо от Supabase';
+  if (/rate limit|too many/i.test(m)) return 'Слишком много попыток, подождите немного';
+  if (/row-level security|permission denied/i.test(m)) return 'Нет прав на это действие';
+  if (/does not exist|Could not find the table|schema cache/i.test(m)) return 'База ещё не настроена: запустите файл turnir-setup.sql в Supabase (SQL Editor)';
+  if (/Failed to fetch|NetworkError/i.test(m)) return 'Нет связи с сервером. Проверьте интернет';
+  return m || 'Неизвестная ошибка';
+}
+async function safe(p, msg) { try { return await p; } catch (e) { alert((msg ? msg + ': ' : 'Ошибка: ') + errText(e)); throw e; } }
+
+/* ============================================================
+   Категории
+   ============================================================ */
+function catName(c) {
+  const adult = c.a1 >= 18, teen = c.a1 >= 12;
+  const g = c.g === 'F' ? (adult ? 'Женщины' : teen ? 'Девушки' : 'Девочки') : (adult ? 'Мужчины' : teen ? 'Юноши' : 'Мальчики');
+  const age = c.a2 >= 99 ? `${c.a1}+ лет` : c.a1 === c.a2 ? `${c.a1} лет` : `${c.a1}–${c.a2} лет`;
+  const w = c.w2 ? `до ${c.w2} кг` : `свыше ${c.w1 || 0} кг`;
+  return `${g} ${age}, ${w}`;
+}
+function catShort(c) { return `${c.a1}-${c.a2 >= 99 ? '' : c.a2} лет ${c.w2 ? '-' + c.w2 : '+' + (c.w1 || 0)}кг${c.g === 'F' ? ' (дев)' : ''}`; }
+// возраст от, до, веса мальчиков (последний = граница «свыше»), веса девочек
+const GRID = [
+  [4, 5, [20, 25], [20, 25]],
+  [6, 7, [20, 25, 30], [20, 25, 30]],
+  [8, 9, [25, 30, 35, 40], [25, 30, 35]],
+  [10, 11, [30, 35, 40, 45], [30, 35, 40]],
+  [12, 13, [35, 40, 45, 50, 55], [35, 40, 45, 50]],
+  [14, 15, [45, 50, 55, 60, 65], [45, 50, 55, 60]],
+  [16, 17, [55, 60, 65, 70, 75], [50, 55, 60, 65]],
+  [18, 99, [65, 75, 85], [55, 65]],
+];
+function defaultCats() {
+  const out = [];
+  for (const [a1, a2, mw, fw] of GRID) for (const [g, ws] of [['M', mw], ['F', fw]]) {
+    ws.forEach(w => out.push({ id: uid(), g, a1, a2, w1: null, w2: w, mat: 'A' }));
+    out.push({ id: uid(), g, a1, a2, w1: ws[ws.length - 1], w2: null, mat: 'A' });
+  }
+  return out;
+}
+function findCat(t, a) {
+  const age = ageOf(t, a), w = parseFloat(a.weight);
+  if (age == null || !w || !a.gender) return null;
+  const list = t.categories.filter(c => c.g === a.gender && age >= c.a1 && age <= c.a2)
+    .sort((x, y) => (x.w2 ?? 1e9) - (y.w2 ?? 1e9));
+  for (const c of list) if (c.w2 != null ? w <= c.w2 : w > (c.w1 || 0)) return c.id;
+  return null;
+}
+function sortCats(cs) { return cs.slice().sort((x, y) => x.a1 - y.a1 || (x.g > y.g ? 1 : x.g < y.g ? -1 : 0) || (x.w2 ?? 1e9) - (y.w2 ?? 1e9)); }
+
+/* ============================================================
+   Жеребьёвка и сетки (олимпийская система, 2 бронзы)
+   ============================================================ */
+function seedOrder(n) { let o = [1]; while (o.length < n) { const m = o.length * 2; o = o.flatMap(x => [x, m + 1 - x]); } return o; }
+function makeBracket(list) {
+  if (!list.length) return null;
+  const by = {}; shuffle(list).forEach(a => (by[(a.club || '—').trim().toLowerCase()] ??= []).push(a));
+  const ordered = Object.values(by).sort((x, y) => y.length - x.length).flat();
+  let size = 2; while (size < ordered.length) size *= 2;
+  const slots = seedOrder(size).map(s => ordered[s - 1]?.id ?? null);
+  const rounds = []; let cnt = size / 2;
+  rounds.push(Array.from({ length: cnt }, (_, k) => ({ id: uid(), a: slots[2 * k], b: slots[2 * k + 1], w: null, s: null })));
+  while (cnt > 1) { cnt /= 2; rounds.push(Array.from({ length: cnt }, () => ({ id: uid(), a: null, b: null, w: null, s: null }))); }
+  const br = { rounds };
+  rounds[0].forEach((m, k) => { if (!!m.a !== !!m.b) { m.w = m.a || m.b; m.bye = true; advance(br, 0, k); } });
+  return br;
+}
+function advance(br, r, k) {
+  const m = br.rounds[r][k];
+  if (r + 1 < br.rounds.length) { const n = br.rounds[r + 1][k >> 1]; if (k % 2 === 0) n.a = m.w; else n.b = m.w; }
+}
+function undoResult(br, r, k) {
+  const m = br.rounds[r][k];
+  if (r + 1 < br.rounds.length) { const n = br.rounds[r + 1][k >> 1]; if (n.w) return false; if (k % 2 === 0) n.a = null; else n.b = null; }
+  m.w = null; m.s = null; return true;
+}
+async function setResult(t, cid, r, k, side, s) {
+  const br = t.brackets[cid], m = br.rounds[r][k];
+  m.w = side === 'a' ? m.a : m.b; m.s = s; advance(br, r, k);
+  await safe(API.saveBracket(t, cid), 'Результат не сохранился');
+}
+function roundName(r, last) {
+  const d = last - r;
+  return d === 0 ? 'Финал' : d === 1 ? 'Полуфинал' : d === 2 ? '1/4 финала' : `1/${2 ** d} финала`;
+}
+function podium(br) {
+  if (!br) return null;
+  const R = br.rounds, f = R[R.length - 1][0];
+  if (!f.w) return null;
+  const res = { gold: f.w, silver: f.a === f.w ? f.b : f.a, bronze: [] };
+  if (R.length >= 2) for (const m of R[R.length - 2]) if (m.w) { const l = m.a === m.w ? m.b : m.a; if (l) res.bronze.push(l); }
+  return res;
+}
+function medalTable(t) {
+  const clubs = {};
+  const add = (id, k) => { const a = id && athlete(t, id); if (!a) return; const n = a.club || '—'; (clubs[n] ??= { club: n, g: 0, s: 0, b: 0 })[k]++; };
+  for (const c of t.categories) { const p = podium(t.brackets?.[c.id]); if (!p) continue; add(p.gold, 'g'); add(p.silver, 's'); p.bronze.forEach(id => add(id, 'b')); }
+  return Object.values(clubs).sort((x, y) => y.g - x.g || y.s - x.s || y.b - x.b);
+}
+function matQueue(t, mat) {
+  const cs = sortCats(t.categories.filter(c => c.mat === mat && t.brackets?.[c.id]));
+  const maxR = Math.max(0, ...cs.map(c => t.brackets[c.id].rounds.length));
+  const list = [];
+  for (let r = 0; r < maxR; r++) for (const c of cs) {
+    const R = t.brackets[c.id].rounds; if (r >= R.length) continue;
+    R[r].forEach((m, k) => { if (!m.bye) list.push({ c, r, k, m, last: R.length - 1 }); });
+  }
+  return list.map((x, i) => ({ ...x, num: `${mat}-${i + 1}` }));
+}
+function matchNums(t) { const map = {}; mats(t).forEach(mt => matQueue(t, mt).forEach(q => map[q.m.id] = q.num)); return map; }
+function tStats(t) {
+  const fights = Object.values(t.brackets || {}).reduce((s, br) => s + br.rounds.flat().filter(m => !m.bye && m.w).length, 0);
+  return { ath: t.athletes.length, clubs: new Set(t.athletes.map(a => (a.club || '').trim().toLowerCase()).filter(Boolean)).size, cats: t.categories.filter(c => catAth(t, c.id).length).length, fights };
+}
+function drawAll(t) {
+  t.brackets = {};
+  for (const c of t.categories) { const l = catAth(t, c.id); if (l.length) t.brackets[c.id] = makeBracket(l); }
+}
+function newTournament(o = {}) {
+  return Object.assign({ id: uid(), owner: ME?.user.id, name: 'Новый турнир', city: SITE.city, place: '', date: new Date().toISOString().slice(0, 10), deadline: '', status: 'soon', mats: 2, duration: 90, ext: 60, fee: '', about: '', categories: defaultCats(), athletes: [], brackets: {} }, o);
+}
+
+/* ============================================================
+   ХРАНИЛИЩЕ: онлайн (Supabase) или демо (браузер)
+   ============================================================ */
+const CFG = window.TURNIR_CONFIG || {};
+const MODE = CFG.SUPABASE_URL && CFG.SUPABASE_KEY && window.supabase?.createClient && !/[?&]local\b/.test(location.search) ? 'supa' : 'local';
+const KEY = 'seiken-turnir-v2', LIVE = 'seiken-live-v2';
+const bc = ('BroadcastChannel' in window) ? new BroadcastChannel('seiken-live') : null;
+let ME = null;   // { user:{id,email}, profile:{role,full_name,club,phone} }
+const isOrg = () => ME?.profile?.role === 'organizer';
+const isOwner = t => !!ME && isOrg() && (t.owner === ME.user.id || (MODE === 'local' && t.owner === 'demo'));
+
+const Store = {
+  data: { tournaments: [] }, loaded: false,
+  t(id) { return this.data.tournaments.find(t => t.id === id); },
+  async ensure() { if (!this.loaded) await this.refresh(); },
+  async refresh() { this.data.tournaments = await API.loadAll(); this.loaded = true; },
+  async refreshT(id) {
+    const nt = await API.loadOne(id); if (!nt) return null;
+    const i = this.data.tournaments.findIndex(t => t.id === id);
+    if (i >= 0) this.data.tournaments[i] = nt; else this.data.tournaments.push(nt);
+    return nt;
+  },
+};
+
+/* ---------- Supabase ---------- */
+const sb = MODE === 'supa' ? window.supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_KEY, { auth: { storageKey: 'seiken-turnir-auth', persistSession: true } }) : null;
+const Q = async p => { const { data, error } = await p; if (error) throw error; return data; };
+async function fetchAll(make) { let out = [], from = 0; for (; ;) { const d = await Q(make().range(from, from + 999)); out = out.concat(d); if (d.length < 1000) return out; from += 1000; } }
+const tRow = t => ({ id: t.id, owner: t.owner, name: t.name, date: t.date || null, city: t.city || '', place: t.place || '', deadline: t.deadline || null, fee: t.fee || '', status: t.status, mats: t.mats, duration: t.duration, ext: t.ext, about: t.about || '', categories: t.categories });
+const rowT = r => ({ ...r, date: r.date || '', deadline: r.deadline || '', categories: r.categories || [], athletes: [], brackets: {} });
+const aRow = (t, a) => { const r = { id: a.id, tournament_id: t.id, name: a.name, birth: a.birth || null, gender: a.gender, weight: a.weight, kyu: a.kyu || '', club: a.club || '', coach_name: a.coach || '', cat_id: a.catId || null, app_id: a.app || null }; if (a.coachId) r.coach_id = a.coachId; return r; };
+const rowA = r => ({ id: r.id, name: r.name, birth: r.birth || '', age: r.age, gender: r.gender, weight: +r.weight, kyu: r.kyu, club: r.club, coach: r.coach_name, catId: r.cat_id, app: r.app_id, coachId: r.coach_id, at: r.created_at });
+let liveChain = Promise.resolve();
+
+const SupaAPI = {
+  async loadAll() {
+    const [T, E, B] = await Promise.all([
+      fetchAll(() => sb.from('t_tournaments').select('*').order('date')),
+      fetchAll(() => sb.from('t_entries_pub').select('*').order('id')),
+      fetchAll(() => sb.from('t_brackets').select('*').order('cat_id')),
+    ]);
+    const map = {}; const ts = T.map(r => (map[r.id] = rowT(r)));
+    E.forEach(r => map[r.tournament_id]?.athletes.push(rowA(r)));
+    B.forEach(r => { if (map[r.tournament_id]) map[r.tournament_id].brackets[r.cat_id] = r.data; });
+    return ts;
+  },
+  async loadOne(id) {
+    const r = (await Q(sb.from('t_tournaments').select('*').eq('id', id)))[0]; if (!r) return null;
+    const t = rowT(r);
+    const own = isOwner(t);
+    const E = await fetchAll(() => sb.from(own ? 't_entries' : 't_entries_pub').select('*').eq('tournament_id', id).order('id'));
+    const B = await fetchAll(() => sb.from('t_brackets').select('*').eq('tournament_id', id).order('cat_id'));
+    t.athletes = E.map(rowA); B.forEach(b => t.brackets[b.cat_id] = b.data);
+    return t;
+  },
+  createT: t => Q(sb.from('t_tournaments').insert(tRow(t))),
+  saveMeta: t => Q(sb.from('t_tournaments').update(tRow(t)).eq('id', t.id)),
+  deleteT: t => Q(sb.from('t_tournaments').delete().eq('id', t.id)),
+  addEntries: (t, list) => Q(sb.from('t_entries').insert(list.map(a => aRow(t, a)))),
+  saveEntries: (t, list) => list.length ? Q(sb.from('t_entries').upsert(list.map(a => aRow(t, a)))) : null,
+  deleteEntry: (t, a) => Q(sb.from('t_entries').delete().eq('id', a.id)),
+  async myEntries(tid) {
+    let q = sb.from('t_entries').select('*').eq('coach_id', ME.user.id).order('created_at');
+    if (tid) q = q.eq('tournament_id', tid);
+    return (await Q(q)).map(r => ({ ...rowA(r), tid: r.tournament_id }));
+  },
+  saveBracket: (t, cid) => Q(sb.from('t_brackets').upsert({ tournament_id: t.id, cat_id: cid, data: t.brackets[cid] })),
+  async saveAllBrackets(t) {
+    await Q(sb.from('t_brackets').delete().eq('tournament_id', t.id));
+    const rows = Object.entries(t.brackets).map(([cid, data]) => ({ tournament_id: t.id, cat_id: cid, data }));
+    if (rows.length) await Q(sb.from('t_brackets').insert(rows));
+  },
+  setLive(tid, mat, v) { liveChain = liveChain.then(() => Q(sb.from('t_live').upsert({ tournament_id: tid, mat, state: v, updated_at: new Date().toISOString() }))).catch(e => console.warn('live', e)); },
+  async getLive(tid) { const out = {}; (await Q(sb.from('t_live').select('*').eq('tournament_id', tid))).forEach(r => out[r.mat] = r.state); return out; },
+  // --- вход ---
+  async me() {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) return null;
+    const u = session.user;
+    let p = (await Q(sb.from('t_profiles').select('*').eq('id', u.id)))[0];
+    if (!p) {
+      const md = u.user_metadata || {};
+      await sb.from('t_profiles').insert({ id: u.id, full_name: md.full_name || '', club: md.club || '', phone: md.phone || '' });
+      p = (await Q(sb.from('t_profiles').select('*').eq('id', u.id)))[0] || { role: 'coach', full_name: '', club: '', phone: '' };
+    }
+    return { user: { id: u.id, email: u.email }, profile: p };
+  },
+  async signUp(f) {
+    const d = await Q(sb.auth.signUp({ email: f.email, password: f.password, options: { data: { full_name: f.full_name, club: f.club, phone: f.phone } } }));
+    if (d.user && d.user.identities && d.user.identities.length === 0) throw new Error('already registered');
+    return !!d.session;
+  },
+  signIn: (email, password) => Q(sb.auth.signInWithPassword({ email, password })),
+  signOut: () => sb.auth.signOut(),
+  saveProfile: p => Q(sb.from('t_profiles').update({ full_name: p.full_name, club: p.club, phone: p.phone }).eq('id', ME.user.id)),
+  redeemKey: k => Q(sb.rpc('t_redeem_key', { k })),
+  createKey: note => Q(sb.rpc('t_create_key', { note })),
+  myKeys: () => Q(sb.from('t_org_keys').select('*').order('created_at', { ascending: false })),
+};
+
+/* ---------- Демо-режим (всё в этом браузере) ---------- */
+const LDB = {
+  data: null,
+  load() { try { this.data = JSON.parse(localStorage.getItem(KEY)); } catch (e) { this.data = null; } if (!this.data || !Array.isArray(this.data.tournaments)) this.data = { tournaments: [], users: [], keys: [] }; this.data.users ??= []; this.data.keys ??= []; },
+  ld() { if (!this.data) this.load(); },
+  save() { localStorage.setItem(KEY, JSON.stringify(this.data)); bc && bc.postMessage('db'); },
+};
+async function sha(s) { try { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); } catch (e) { return 'x' + s; } }
+const localDone = async () => LDB.save();
+const LocalAPI = {
+  async loadAll() { LDB.load(); if (!LDB.data.seeded) seedDemo(); return LDB.data.tournaments; },
+  async loadOne(id) { LDB.ld(); return LDB.data.tournaments.find(t => t.id === id) || null; },
+  async createT(t) { LDB.data.tournaments.push(t); LDB.save(); },
+  saveMeta: localDone,
+  async deleteT(t) { const a = LDB.data.tournaments, i = a.findIndex(x => x.id === t.id); if (i >= 0) a.splice(i, 1); LDB.save(); },
+  async addEntries(t, list) { LDB.save(); },
+  saveEntries: localDone,
+  async deleteEntry(t, a) { LDB.save(); },
+  async myEntries(tid) { return LDB.data.tournaments.filter(t => !tid || t.id === tid).flatMap(t => t.athletes.filter(a => a.coachId === ME.user.id).map(a => ({ ...a, tid: t.id }))); },
+  saveBracket: localDone, saveAllBrackets: localDone,
+  setLive() { }, async getLive() { return {}; },
+  async me() {
+    LDB.ld(); const id = localStorage.getItem('seiken-session'); const u = LDB.data.users.find(x => x.id === id);
+    return u ? { user: { id: u.id, email: u.email }, profile: u.profile } : null;
+  },
+  async signUp(f) {
+    LDB.ld(); const email = f.email.toLowerCase();
+    if (LDB.data.users.some(u => u.email === email)) throw new Error('already registered');
+    if (String(f.password).length < 6) throw new Error('at least 6');
+    const u = { id: uid(), email, ph: await sha(f.password), profile: { role: 'coach', full_name: f.full_name, club: f.club, phone: f.phone } };
+    LDB.data.users.push(u); LDB.save(); localStorage.setItem('seiken-session', u.id); return true;
+  },
+  async signIn(email, pw) {
+    LDB.ld(); const u = LDB.data.users.find(x => x.email === email.toLowerCase());
+    if (!u || u.ph !== await sha(pw)) throw new Error('Invalid login'); localStorage.setItem('seiken-session', u.id);
+  },
+  async signOut() { localStorage.removeItem('seiken-session'); },
+  async saveProfile(p) { LDB.ld(); const u = LDB.data.users.find(x => x.id === ME.user.id); Object.assign(u.profile, { full_name: p.full_name, club: p.club, phone: p.phone }); LDB.save(); },
+  async redeemKey(k) {
+    LDB.ld(); k = k.trim().toUpperCase();
+    const key = LDB.data.keys.find(x => x.key === k && !x.used_by); if (!key) return false;
+    key.used_by = ME.user.id; key.used_at = new Date().toISOString();
+    LDB.data.users.find(x => x.id === ME.user.id).profile.role = 'organizer'; LDB.save(); return true;
+  },
+  async createKey(note) {
+    LDB.ld(); const h = (await sha(uid() + Math.random())).toUpperCase();
+    const key = `ORG-${h.slice(0, 4)}-${h.slice(4, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}`;
+    LDB.data.keys.push({ key, note, created_by: ME.user.id, used_by: null, created_at: new Date().toISOString() }); LDB.save(); return key;
+  },
+  async myKeys() { LDB.ld(); return LDB.data.keys.filter(k => k.created_by === ME.user.id).slice().reverse(); },
+};
+const API = MODE === 'supa' ? SupaAPI : LocalAPI;
+
+/* ---------- Состояние татами (табло) ---------- */
+const Live = {
+  cache: {},
+  local() { try { return JSON.parse(localStorage.getItem(LIVE)) || {}; } catch (e) { return {}; } },
+  get(tid, mat) {
+    const k = tid + ':' + mat, a = this.local()[k], b = this.cache[k];
+    const s = !a ? b : !b ? a : (a.ts >= b.ts ? a : b);
+    return s && !s.cleared ? s : null;
+  },
+  set(tid, mat, st) {
+    const k = tid + ':' + mat, ts = Date.now();
+    const v = st ? Object.assign(st, { ts }) : { cleared: true, ts };
+    const a = this.local(); a[k] = v; localStorage.setItem(LIVE, JSON.stringify(a)); bc && bc.postMessage('live');
+    this.cache[k] = v; API.setLive(tid, mat, v);
+  },
+  async poll(tid) {
+    if (MODE !== 'supa') return false;
+    const before = JSON.stringify(mats(Store.t(tid) || { mats: 4 }).map(m => this.get(tid, m)));
+    try { const m = await API.getLive(tid); for (const [mat, v] of Object.entries(m)) this.cache[tid + ':' + mat] = v; } catch (e) { return false; }
+    return before !== JSON.stringify(mats(Store.t(tid) || { mats: 4 }).map(m => this.get(tid, m)));
+  },
+};
+function livePoll(tid, ms = 1500) { if (MODE === 'supa') timers.push(setInterval(async () => { if (await Live.poll(tid)) PAGE.onExt?.('live'); }, ms)); }
+
+/* ---------- Демо-данные (только демо-режим) ---------- */
+const NM = ['Алдияр', 'Мадияр', 'Аңсар', 'Тәуекел', 'Денис', 'Арман', 'Бейбарыс', 'Арсен', 'Ислам', 'Абылай', 'Бекзат', 'Нұрислам', 'Артур', 'Тимур', 'Даниял', 'Ерасыл', 'Максим', 'Санжар', 'Әли', 'Рамазан'];
+const NF = ['Айлуна', 'Айкөркем', 'Аружан', 'Әйгерім', 'Алина', 'Инабат', 'Томирис', 'Дана', 'Мадина', 'Амина', 'Софья', 'Жансая', 'Айсұлу'];
+const SN = ['Шәкен', 'Серік', 'Алимжан', 'Нұрғұмаров', 'Қасым', 'Имаш', 'Кенесхан', 'Бекмұрат', 'Ахметов', 'Жұмабек', 'Оспан', 'Иванов', 'Сейтқали', 'Төлеген', 'Мұратұлы'];
+const CLUBS = [['Seiken', 'Төлеуханов Әли'], ['Kyokushin Altai', 'Сапаров Е.'], ['Ronin Dojo', 'Ким А.'], ['Berkut', 'Жаксылыков Н.'], ['Samurai', 'Ли В.']];
+const rnd = a => a[Math.floor(Math.random() * a.length)];
+function demoAthletes(t, n) {
+  const y = +t.date.slice(0, 4);
+  for (let i = 0; i < n; i++) {
+    const g = Math.random() < .68 ? 'M' : 'F', age = 5 + Math.floor(Math.random() * 9);
+    const birth = `${y - age - 1}-${String(1 + Math.floor(Math.random() * 12)).padStart(2, '0')}-${String(1 + Math.floor(Math.random() * 28)).padStart(2, '0')}`;
+    const [club, coach] = rnd(CLUBS);
+    t.athletes.push({ id: uid(), name: `${rnd(SN)} ${rnd(g === 'F' ? NF : NM)}`, birth, gender: g, weight: Math.round((age * 3.1 + 4 + Math.random() * 12) * 10) / 10, kyu: rnd(['10', '9', '8', '7', '0']), club, coach, coachId: 'demo' });
+  }
+  t.athletes.forEach(a => a.catId = findCat(t, a));
+  t.categories = t.categories.filter(c => catAth(t, c.id).length);
+  sortCats(t.categories).forEach((c, i) => c.mat = mats(t)[i % mats(t).length]);
+  drawAll(t);
+}
+function playAll(t, share) {
+  for (const c of t.categories) {
+    const br = t.brackets[c.id]; if (!br) continue;
+    br.rounds.forEach((R, r) => R.forEach((m, k) => {
+      if (m.a && m.b && !m.w && Math.random() < share) {
+        const side = Math.random() < .5 ? 'a' : 'b', how = rnd(['ippon', 'waza', 'hantei', 'waza']);
+        const s = { aw: 0, bw: 0, how }; if (how === 'waza') s[side + 'w'] = 1; if (how === 'ippon') s[side + 'w'] = 2;
+        m.w = side === 'a' ? m.a : m.b; m.s = s; advance(br, r, k);
+      }
+    }));
+  }
+}
+function seedDemo() {
+  const o = { owner: 'demo', demo: true };
+  const a = newTournament({ ...o, name: 'Кубок Seiken 2027', date: '2027-02-21', place: 'СК «Шығыс», ул. Протозанова 54', status: 'live', fee: '10 000 ₸', about: 'Открытый турнир по каратэ киокушинкай среди детей и юношей. Кумитэ, олимпийская система, две бронзы.' });
+  demoAthletes(a, 70); playAll(a, .55);
+  const b = newTournament({ ...o, name: 'Зимнее первенство Өскемен', date: '2026-12-06', place: 'Дворец спорта им. Б. Әлімжанова', status: 'done', about: 'Первенство города по киокушинкай.' });
+  demoAthletes(b, 50); for (let i = 0; i < 6; i++) playAll(b, 1);
+  const c = newTournament({ ...o, name: 'Открытый турнир «Весенний самурай»', date: '2027-04-18', deadline: '2027-04-10', place: 'Уточняется', status: 'reg', fee: '10 000 ₸', about: 'Приглашаем все клубы Восточного Казахстана. Заявки — через форму на сайте.' });
+  LDB.data.tournaments.push(c, a, b);
+  LDB.data.keys.push({ key: 'DEMO-ORG-KEY', note: 'демо-ключ', created_by: null, used_by: null });
+  LDB.data.seeded = true; LDB.save();
+}
+
+/* ============================================================
+   Роутер
+   ============================================================ */
+let PAGE = {}, timers = [], navId = 0;
+const app = $('#app');
+async function route() {
+  const my = ++navId;
+  timers.forEach(clearInterval); timers = []; PAGE = {}; document.onkeydown = null;
+  document.body.classList.remove('tablo'); document.title = `${SITE.brand} — турниры по каратэ`;
+  const p = (location.hash.slice(1) || '/').split('/').filter(Boolean).map(decodeURIComponent);
+  if (!Store.loaded) app.innerHTML = `<section class="wrap"><p class="muted">Загрузка…</p></section>`;
+  try { await Store.ensure(); } catch (e) { app.innerHTML = `<section class="wrap"><h2>Не удалось загрузить данные</h2><p class="muted">${esc(errText(e))}</p><button class="btn" onclick="location.reload()">Обновить</button></section>`; return; }
+  if (my !== navId) return;
+  let t = p[1] && Store.t(p[1]);
+  if (t && ['admin', 'judge'].includes(p[0]) && isOwner(t) && MODE === 'supa') { t = await Store.refreshT(t.id); if (my !== navId) return; }
+  window.scrollTo(0, 0); renderNav();
+  if (!p.length) return pageHome();
+  if (p[0] === 'tournaments') return pageList();
+  if (p[0] === 'features') { pageHome(); return setTimeout(() => $('#features')?.scrollIntoView(), 30); }
+  if (p[0] === 'login') return pageLogin();
+  if (p[0] === 'signup') return pageSignup();
+  if (p[0] === 'account') return pageAccount();
+  if (p[0] === 't' && t) return pageT(t, p[2] || 'info');
+  if (p[0] === 'tablo' && t) return pageTablo(t, p[2] || 'A');
+  if (p[0] === 'admin' && !p[1]) return pageAdminList();
+  if ((p[0] === 'admin' || p[0] === 'judge') && t) {
+    if (!ME) return needLogin('Войдите как организатор.');
+    if (!isOwner(t)) return noAccess();
+    return p[0] === 'admin' ? pageAdmin(t, p[2] || 'main') : pageJudge(t, p[2] || 'A');
+  }
+  app.innerHTML = `<section class="wrap"><h2>Страница не найдена</h2><a class="btn" href="#/">На главную</a></section>`;
+}
+window.addEventListener('hashchange', route);
+function external(kind) {
+  if (kind === 'db' && MODE === 'local') LDB.load(), Store.data.tournaments = LDB.data.tournaments;
+  PAGE.onExt?.(kind);
+}
+window.addEventListener('storage', e => { if (e.key === KEY) external('db'); if (e.key === LIVE) external('live'); });
+bc && (bc.onmessage = e => external(e.data));
+
+function renderNav() {
+  const n = $('#nav');
+  n.innerHTML = `<a href="#/tournaments">Турниры</a>` + (!ME
+    ? `<a href="#/login">Войти</a><a href="#/signup" class="btn btn-red btn-sm">Регистрация тренера</a>`
+    : `${isOrg() ? `<a href="#/admin" class="btn btn-red btn-sm">Организатору</a>` : ''}<a href="#/account" class="btn btn-sm">${esc(ME.profile.full_name || 'Кабинет')}</a>`);
+}
+function needLogin(msg) {
+  sessionStorage.setItem('after', location.hash);
+  app.innerHTML = `<section class="wrap" style="max-width:560px"><div class="card"><h2 style="font-size:28px">Нужно войти</h2><p class="muted">${esc(msg || '')}</p>
+  <div class="row"><a class="btn btn-red" href="#/login">Войти</a><a class="btn" href="#/signup">Регистрация тренера</a></div></div></section>`;
+}
+function noAccess() {
+  app.innerHTML = `<section class="wrap" style="max-width:620px"><div class="card"><h2 style="font-size:28px">Только для организаторов</h2>
+  <p class="muted">Создавать и проводить турниры могут только организаторы. Если у вас есть ключ организатора — введите его в личном кабинете.</p>
+  <div class="row"><a class="btn btn-red" href="#/account">Ввести ключ</a><a class="btn" href="#/tournaments">К турнирам</a></div></div></section>`;
+}
+function afterLogin() { const a = sessionStorage.getItem('after'); sessionStorage.removeItem('after'); location.hash = a && !/login|signup/.test(a) ? a : '#/account'; }
+
+/* ============================================================
+   Вход / регистрация / кабинет
+   ============================================================ */
+function pageLogin() {
+  if (ME) { location.hash = '#/account'; return; }
+  app.innerHTML = `<section class="wrap" style="max-width:480px"><span class="eyebrow">Личный кабинет</span><h2>Вход</h2>
+  <form id="lf" class="box"><div style="display:grid;gap:14px">
+    <div><label>E-mail</label><input name="email" type="email" required autocomplete="email"></div>
+    <div><label>Пароль</label><input name="password" type="password" required autocomplete="current-password"></div>
+    <div id="msg"></div><button class="btn btn-red">Войти</button></div></form>
+  <p class="muted">Нет аккаунта? <a class="red" href="#/signup">Зарегистрируйтесь как тренер</a></p></section>`;
+  $('#lf').onsubmit = async e => {
+    e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)), b = e.target.querySelector('button');
+    b.disabled = true;
+    try { await API.signIn(f.email.trim(), f.password); ME = await API.me(); afterLogin(); }
+    catch (err) { $('#msg').innerHTML = `<div class="note">${esc(errText(err))}</div>`; b.disabled = false; }
+  };
+}
+function pageSignup() {
+  if (ME) { location.hash = '#/account'; return; }
+  app.innerHTML = `<section class="wrap" style="max-width:560px"><span class="eyebrow">Для тренеров</span><h2>Регистрация</h2>
+  <p class="muted">После регистрации вы сможете подавать заявки своих спортсменов на турниры.</p>
+  <form id="sf" class="box"><div style="display:grid;gap:14px">
+    <div><label>Ф.И.О. тренера *</label><input name="full_name" required></div>
+    <div><label>Клуб / команда *</label><input name="club" required></div>
+    <div><label>Телефон *</label><input name="phone" required placeholder="+7 7__ ___ __ __"></div>
+    <div><label>E-mail *</label><input name="email" type="email" required autocomplete="email"></div>
+    <div><label>Пароль * (минимум 6 символов)</label><input name="password" type="password" minlength="6" required autocomplete="new-password"></div>
+    <details><summary class="muted" style="cursor:pointer">У меня есть ключ организатора</summary><div style="margin-top:10px"><input name="key" placeholder="ORG-XXXX-XXXX-XXXX-XXXX"></div></details>
+    <div id="msg"></div><button class="btn btn-red">Зарегистрироваться</button></div></form>
+  <p class="muted">Уже есть аккаунт? <a class="red" href="#/login">Войти</a></p></section>`;
+  $('#sf').onsubmit = async e => {
+    e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)), b = e.target.querySelector('button');
+    Object.keys(f).forEach(k => f[k] = String(f[k]).trim()); f.password = e.target.password.value;
+    b.disabled = true;
+    try {
+      const hasSession = await API.signUp(f);
+      if (!hasSession) { $('#sf').outerHTML = `<div class="note ok">Почти готово! Мы отправили письмо на ${esc(f.email)}. Откройте его и нажмите ссылку, затем войдите.</div>`; return; }
+      ME = await API.me();
+      if (f.key) { const ok = await API.redeemKey(f.key); if (ok) ME = await API.me(); else alert('Ключ организатора не подошёл (неверный или уже использован). Вы зарегистрированы как тренер.'); }
+      afterLogin();
+    } catch (err) { $('#msg').innerHTML = `<div class="note">${esc(errText(err))}</div>`; b.disabled = false; }
+  };
+}
+async function pageAccount() {
+  if (!ME) return needLogin('Войдите, чтобы открыть личный кабинет.');
+  const p = ME.profile;
+  app.innerHTML = `<div class="wrap phead"><span class="eyebrow">Личный кабинет</span><h1>${esc(p.full_name || ME.user.email)}</h1>
+    <div class="row"><span class="badge ${isOrg() ? 'live' : 'reg'}">${isOrg() ? 'Организатор' : 'Тренер'}</span><span class="muted">${esc(ME.user.email)}</span><button class="btn btn-xs btn-ghost" id="out">Выйти</button></div></div>
+  <section class="wrap" style="padding-top:24px"><div class="fgrid" style="align-items:start">
+    <form class="box" id="pf"><h3>Профиль</h3><div style="display:grid;gap:12px">
+      <div><label>Ф.И.О.</label><input name="full_name" value="${esc(p.full_name)}"></div>
+      <div><label>Клуб</label><input name="club" value="${esc(p.club)}"></div>
+      <div><label>Телефон</label><input name="phone" value="${esc(p.phone)}"></div>
+      <div class="row"><button class="btn btn-sm">Сохранить</button><span id="pmsg" class="muted"></span></div></div></form>
+    ${isOrg() ? `<div class="box"><h3>Организатор</h3><p class="muted" style="font-size:14px">Вы можете создавать турниры и проводить их. Чтобы дать доступ другому организатору — создайте для него ключ (один ключ = один человек).</p>
+      <div class="row"><a class="btn btn-red btn-sm" href="#/admin">Мои турниры</a></div>
+      <div style="margin-top:16px"><label>Для кого ключ (заметка)</label><div class="row"><input id="knote" placeholder="например: Сенсей Ерлан, Семей" style="flex:1"><button class="btn btn-sm" id="kgen">Создать ключ</button></div></div>
+      <div id="keys" style="margin-top:12px"></div></div>`
+      : `<form class="box" id="kf"><h3>Ключ организатора</h3><p class="muted" style="font-size:14px">Если вам выдали ключ организатора — введите его, и у вас появится доступ к созданию турниров.</p>
+      <div class="row"><input name="key" placeholder="ORG-XXXX-XXXX-XXXX-XXXX" style="flex:1" required><button class="btn btn-sm">Активировать</button></div><div id="kmsg" style="margin-top:8px"></div></form>`}
+  </div>
+  <div class="box"><h3>Мои заявки</h3><div id="mine" class="muted">Загрузка…</div></div></section>`;
+  $('#out').onclick = async () => { await API.signOut(); ME = null; location.hash = '#/'; };
+  $('#pf').onsubmit = async e => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target)); await safe(API.saveProfile(f)); Object.assign(ME.profile, f); renderNav(); $('#pmsg').textContent = 'Сохранено ✓'; };
+  if ($('#kf')) $('#kf').onsubmit = async e => {
+    e.preventDefault(); const k = new FormData(e.target).get('key');
+    try { if (await API.redeemKey(k)) { ME = await API.me(); renderNav(); pageAccount(); } else $('#kmsg').innerHTML = `<div class="note">Ключ не подошёл: неверный или уже использован.</div>`; }
+    catch (err) { $('#kmsg').innerHTML = `<div class="note">${esc(errText(err))}</div>`; }
+  };
+  const drawKeys = async () => {
+    const ks = await API.myKeys().catch(() => []);
+    $('#keys').innerHTML = ks.length ? `<table class="tbl"><thead><tr><th>Ключ</th><th>Для кого</th><th>Статус</th></tr></thead><tbody>${ks.map(k => `<tr><td><code>${esc(k.key)}</code></td><td>${esc(k.note)}</td><td>${k.used_by ? '<span class="muted">использован</span>' : '<span class="red">свободен</span>'}</td></tr>`).join('')}</tbody></table>` : '';
+  };
+  if ($('#kgen')) { drawKeys(); $('#kgen').onclick = async () => { const k = await safe(API.createKey($('#knote').value.trim())); $('#knote').value = ''; await drawKeys(); prompt('Ключ создан. Скопируйте и отправьте организатору:', k); }; }
+  const mine = await API.myEntries().catch(() => []);
+  const by = {}; mine.forEach(a => (by[a.tid] ??= []).push(a));
+  $('#mine').innerHTML = mine.length ? Object.entries(by).map(([tid, list]) => { const t = Store.t(tid); return t ? `<div style="margin-bottom:14px"><a class="red" href="#/t/${tid}/reg"><b>${esc(t.name)}</b></a> <span class="muted">· ${fmtDate(t.date)} · ${list.length} чел.</span></div>` : ''; }).join('') : 'Вы ещё не подавали заявок. Откройте турнир со статусом «Регистрация открыта».';
+}
+
+/* ============================================================
+   Общие куски
+   ============================================================ */
+function tCard(t) {
+  const s = tStats(t);
+  return `<a class="card tcard" href="#/t/${t.id}">
+    <div class="row" style="justify-content:space-between"><span class="badge ${t.status}">${STATUS[t.status]}</span><span class="muted">${fmtDate(t.date)}</span></div>
+    <h3>${esc(t.name)}</h3>
+    <div class="muted">${esc(t.city)}${t.place ? ' · ' + esc(t.place) : ''}</div>
+    <div class="muted" style="font-size:14px">${s.ath} ${plural(s.ath, 'участник', 'участника', 'участников')} · ${s.clubs} ${plural(s.clubs, 'клуб', 'клуба', 'клубов')}${s.fights ? ` · ${s.fights} ${plural(s.fights, 'бой', 'боя', 'боёв')}` : ''}</div>
+  </a>`;
+}
+const byDate = (x, y) => (x.date < y.date ? -1 : 1);
+function sbCard(st, label) {
+  const tm = st.timer ? fmtT(tRem(st.timer)) : '1:30';
+  return `<div class="sb"><div class="sb-top"><span>ТАТАМИ ${esc(st.mat || 'A')}</span><span class="live">${label || '● LIVE'}</span><span>${esc(st.num || '')}</span></div>
+  <div class="sb-mid">
+    <div class="sb-side aka"><div class="sb-name">${esc(st.aka?.name || 'АКА')}</div><div class="sb-club">${esc(st.aka?.club || '')}</div><div class="sb-score">${st.aw || 0}</div></div>
+    <div class="sb-time"><b data-timer>${tm}</b><small>${esc(st.round || '')}</small></div>
+    <div class="sb-side shiro"><div class="sb-name">${esc(st.shiro?.name || 'ШИРО')}</div><div class="sb-club">${esc(st.shiro?.club || '')}</div><div class="sb-score">${st.bw || 0}</div></div>
+  </div><div class="sb-bot"><span>${esc(st.cat || '')}</span><span>${SITE.brand}</span></div></div>`;
+}
+
+/* ============================================================
+   Главная
+   ============================================================ */
+function pageHome() {
+  const ts = Store.data.tournaments;
+  const up = ts.filter(t => t.status !== 'done').sort(byDate);
+  const past = ts.filter(t => t.status === 'done').sort(byDate).reverse();
+  const openReg = up.find(t => t.status === 'reg');
+  const liveT = ts.find(t => t.status === 'live');
+  let liveSt = null;
+  if (liveT) for (const m of mats(liveT)) { const s = Live.get(liveT.id, m); if (s) { liveSt = { ...s, mat: m }; break; } }
+  const demoSt = { mat: 'A', num: 'A-17', aka: { name: 'Шәкен Алдияр', club: 'Seiken' }, shiro: { name: 'Имаш Арсен', club: 'Berkut' }, aw: 1, bw: 0, round: 'ФИНАЛ', cat: 'Мальчики 8–9 лет, до 30 кг', timer: { rem: 58000, run: false } };
+  const last = past[0], mt = last ? medalTable(last) : [];
+  const tot = ts.reduce((a, t) => { const s = tStats(t); a.ath += s.ath; a.fights += s.fights; a.cats += s.cats; t.athletes.forEach(x => x.club && a.clubs.add(x.club.toLowerCase())); return a; }, { ath: 0, fights: 0, cats: 0, clubs: new Set() });
+
+  app.innerHTML = `
+  <div class="hero"><div class="hero-bg"></div>
+    <div class="wrap hero-in">
+      <div>
+        <span class="eyebrow">Турниры по каратэ · ${esc(SITE.city)}</span>
+        <h1>Турниры по каратэ — <em>без бумаги</em> и путаницы.</h1>
+        <p class="lead">Онлайн-заявки от тренеров, автоматические категории, жеребьёвка в один клик, пульт судьи с ноутбука или телефона, табло для зала и итоги сразу на сайте.</p>
+        <div class="row">
+          ${openReg ? `<a class="btn btn-red" href="#/t/${openReg.id}/reg">Подать заявку →</a>` : ''}
+          <a class="btn" href="#/tournaments">Все турниры</a>
+        </div>
+        <p class="muted" style="font-size:14px;margin-top:18px">Организатор — ${esc(SITE.org)}</p>
+      </div>
+      <div id="hero-sb">${sbCard(liveSt || demoSt, liveSt ? '● LIVE' : 'ПРИМЕР')}</div>
+    </div>
+  </div>
+  ${last && mt.length ? `<div class="ticker"><div class="ticker-in">${[0, 1].map(() => `<span><b>ИТОГИ</b>${esc(last.name)} · ${fmtDate(last.date)}</span>` + mt.map(c => `<span>${esc(c.club)} &nbsp;🥇${c.g} 🥈${c.s} 🥉${c.b}</span>`).join('')).join('')}</div></div>` : ''}
+  <section><div class="wrap">
+    <div class="stats">
+      <div class="stat"><b>${ts.length}</b><span>Турниры</span></div>
+      <div class="stat"><b>${tot.ath}</b><span>Участники</span></div>
+      <div class="stat"><b>${tot.fights}</b><span>Бои</span></div>
+      <div class="stat"><b>${tot.clubs.size}</b><span>Клубы</span></div>
+      <div class="stat"><b>${tot.cats}</b><span>Категории</span></div>
+    </div>
+  </div></section>
+  <section style="padding-top:0"><div class="wrap">
+    <span class="eyebrow">Календарь</span><h2>Ближайшие турниры</h2>
+    ${up.length ? `<div class="grid">${up.map(tCard).join('')}</div>` : '<p class="muted">Пока нет объявленных турниров.</p>'}
+    ${past.length ? `<h3 style="margin-top:40px">Прошедшие</h3><div class="grid">${past.map(tCard).join('')}</div>` : ''}
+  </div></section>
+  <section id="features" style="background:var(--bg2);border-top:1px solid var(--line);border-bottom:1px solid var(--line)"><div class="wrap">
+    <span class="eyebrow">Весь турнирный день</span><h2>От первой заявки до последней медали</h2>
+    <div class="feat" style="margin-top:28px">
+      <div class="card"><div class="num">01 · ДО ТУРНИРА</div><h3>Подготовка</h3><ul>
+        <li>Тренеры регистрируются и подают заявки онлайн или списком из Excel</li>
+        <li>Категория по полу, возрасту и весу подбирается сама</li>
+        <li>Жеребьёвка в один клик, одноклубники разводятся по сетке</li>
+        <li>Категории распределяются по татами</li></ul></div>
+      <div class="card"><div class="num">02 · В ДЕНЬ ТУРНИРА</div><h3>Проведение</h3><ul>
+        <li>Пульт судьи: ваза-ари, иппон, чуй, таймер</li>
+        <li>Табло для зала на телевизоре или проекторе</li>
+        <li>Счёт боёв онлайн — тренеры и родители видят с телефона</li>
+        <li>Сетки обновляются сами после каждого боя</li></ul></div>
+      <div class="card"><div class="num">03 · ПОСЛЕ</div><h3>Итоги</h3><ul>
+        <li>Призёры каждой категории онлайн</li>
+        <li>Медальный зачёт по клубам</li>
+        <li>Список участников и итоги — в Excel</li>
+        <li>Архив всех турниров на сайте</li></ul></div>
+    </div>
+  </div></section>
+  <section><div class="wrap"><div class="cta">
+    <div><h2>Тренер? Зарегистрируйтесь и подавайте заявки онлайн</h2><p style="margin:0;opacity:.85">Вопросы по турнирам — пишите в WhatsApp.</p></div>
+    <div class="row">${ME ? '' : `<a class="btn" style="background:#fff;color:#111;border-color:#fff" href="#/signup">Регистрация тренера</a>`}
+    <a class="btn" style="border-color:#fff" target="_blank" rel="noopener" href="https://wa.me/${SITE.whatsapp}">WhatsApp</a></div>
+  </div></div></section>`;
+  if (liveT) {
+    PAGE.onExt = k => { if (k === 'live') { const m = mats(liveT).find(m => Live.get(liveT.id, m)); $('#hero-sb').innerHTML = m ? sbCard({ ...Live.get(liveT.id, m), mat: m }) : sbCard(demoSt, 'ПРИМЕР'); } };
+    livePoll(liveT.id, 3000); Live.poll(liveT.id).then(ch => ch && PAGE.onExt?.('live'));
+    timers.push(setInterval(() => { const m = mats(liveT).find(m => Live.get(liveT.id, m)); const el = $('[data-timer]'); if (m && el) el.textContent = fmtT(tRem(Live.get(liveT.id, m).timer)); }, 250));
+  }
+  if (!liveSt) { let r = 58000; timers.push(setInterval(() => { if (liveT && mats(liveT).some(m => Live.get(liveT.id, m))) return; r -= 1000; if (r < 0) r = 90000; const el = $('[data-timer]'); if (el) el.textContent = fmtT(r); }, 1000)); }
+}
+function pageList() {
+  const ts = Store.data.tournaments.slice().sort(byDate).reverse();
+  app.innerHTML = `<div class="wrap phead"><span class="eyebrow">Календарь</span><h1>Турниры</h1></div>
+  <section style="padding-top:24px"><div class="wrap">${ts.length ? `<div class="grid">${ts.map(tCard).join('')}</div>` : '<p class="muted">Турниров пока нет.</p>'}</div></section>`;
+}
+
+/* ============================================================
+   Страница турнира (публичная)
+   ============================================================ */
+function pageT(t, tab) {
+  const tabs = [['info', 'О турнире'], ['reg', 'Подать заявку'], ['people', 'Участники'], ['brackets', 'Сетки'], ['live', 'Татами онлайн'], ['results', 'Итоги']];
+  app.innerHTML = `<div class="wrap phead">
+    <div class="row"><span class="badge ${t.status}">${STATUS[t.status]}</span><span class="muted">${fmtDate(t.date)} · ${esc(t.city)}</span>${isOwner(t) ? `<a class="btn btn-xs" href="#/admin/${t.id}">Управлять турниром</a>` : ''}</div>
+    <h1 style="margin-top:12px">${esc(t.name)}</h1>
+    <div class="tabs">${tabs.map(([k, l]) => `<a href="#/t/${t.id}/${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div>
+    <div id="tab"></div></div>`;
+  const el = $('#tab');
+  const fn = { info: tabInfo, reg: tabReg, people: tabPeople, brackets: tabBrackets, live: tabLive, results: tabResults }[tab] || tabInfo;
+  fn(t, el);
+  if (MODE === 'supa' && ['people', 'brackets', 'results'].includes(tab)) timers.push(setInterval(async () => {
+    const nt = await Store.refreshT(t.id).catch(() => null); if (nt && $('#tab') === el) fn(nt, el);
+  }, 20000));
+}
+function tabInfo(t, el) {
+  const s = tStats(t);
+  el.innerHTML = `<div class="stats" style="margin-bottom:24px">
+    <div class="stat"><b>${s.ath}</b><span>Участники</span></div><div class="stat"><b>${s.clubs}</b><span>Клубы</span></div>
+    <div class="stat"><b>${s.cats}</b><span>Категории</span></div><div class="stat"><b>${s.fights}</b><span>Проведено боёв</span></div></div>
+  <div class="fgrid">
+    <div class="box"><h3>Когда и где</h3><p><b>${fmtDate(t.date)}</b><br>${esc(t.city)}${t.place ? '<br>' + esc(t.place) : ''}</p>
+      ${t.deadline ? `<p class="muted">Приём заявок до ${fmtDate(t.deadline)}</p>` : ''}${t.fee ? `<p>Стартовый взнос: <b>${esc(t.fee)}</b></p>` : ''}</div>
+    <div class="box"><h3>О турнире</h3><p style="white-space:pre-line">${esc(t.about || 'Положение будет опубликовано позже.')}</p>
+      <p class="muted">Бой: ${fmtT(t.duration * 1000)}, доп. время ${fmtT(t.ext * 1000)}. Татами: ${t.mats}.</p></div>
+  </div>
+  ${t.status === 'reg' ? `<a class="btn btn-red" href="#/t/${t.id}/reg">Подать заявку →</a>` : ''}`;
+}
+
+/* ---------- Заявка тренера ---------- */
+async function tabReg(t, el) {
+  const own = isOwner(t);
+  if (!ME) { sessionStorage.setItem('after', location.hash); el.innerHTML = `<div class="card" style="max-width:620px"><h3>Заявки подают зарегистрированные тренеры</h3><p class="muted">Войдите или зарегистрируйтесь — это займёт минуту. Потом вы сможете подавать и смотреть свои заявки.</p><div class="row"><a class="btn btn-red" href="#/signup">Регистрация тренера</a><a class="btn" href="#/login">Войти</a></div></div>`; return; }
+  el.innerHTML = `<div id="regform"></div><div id="regdone"></div><div class="box" style="margin-top:18px"><h3>${own ? 'Мои добавленные спортсмены' : 'Мои заявки на этот турнир'}</h3><div id="mylist" class="muted">Загрузка…</div></div>`;
+  const drawMine = async () => {
+    const mine = await API.myEntries(t.id).catch(() => []);
+    const canDel = t.status === 'reg' || own;
+    $('#mylist').innerHTML = mine.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Ф.И.О.</th><th>Лет</th><th>Вес</th><th>Категория</th><th></th></tr></thead><tbody>${mine.map(a => { const c = catById(t, a.catId); return `<tr data-id="${a.id}"><td>${esc(a.name)}</td><td>${ageOf(t, a) ?? ''}</td><td>${a.weight}</td><td>${c ? `<span class="cat-pill">${esc(catName(c))}</span>` : '<span class="cat-pill none">нет категории</span>'}</td><td>${canDel ? '<button class="x" title="Отозвать">×</button>' : ''}</td></tr>`; }).join('')}</tbody></table></div>
+      <div class="row" style="margin-top:12px"><button class="btn btn-sm" id="printAll">Распечатать заявку</button></div>` : 'Пока пусто.';
+    $$('#mylist .x').forEach(b => b.onclick = async () => {
+      const id = b.closest('tr').dataset.id, a = mine.find(x => x.id === id);
+      if (!confirm(`Отозвать заявку на ${a.name}?`)) return;
+      await safe(API.deleteEntry(t, a)); t.athletes = t.athletes.filter(x => x.id !== id); if (MODE === 'local') LDB.save(); drawMine();
+    });
+    if ($('#printAll')) $('#printAll').onclick = () => printApp(t, ME.profile.club, ME.profile.full_name, mine);
+  };
+  drawMine();
+  if (t.status !== 'reg' && !own) { $('#regform').innerHTML = `<div class="note">Приём заявок на этот турнир ${t.status === 'soon' ? 'ещё не открыт' : 'закрыт'}.</div>`; return; }
+  $('#regform').innerHTML = `<form id="regf" class="noprint">
+    ${own && t.status !== 'reg' ? `<div class="note" style="margin-bottom:14px">Регистрация для тренеров закрыта, но вы как организатор можете добавлять участников.</div>` : ''}
+    <div class="box"><h3>Команда</h3><div class="fgrid">
+      <div><label>Клуб / команда *</label><input name="club" required value="${esc(ME.profile.club)}"></div>
+      <div><label>Тренер *</label><input name="coach" required value="${esc(ME.profile.full_name)}"></div>
+    </div></div>
+    <div class="box"><h3>Спортсмены</h3>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>Ф.И.О.</th><th>Дата рождения</th><th>Пол</th><th>Вес, кг</th><th>Кю</th><th>Категория</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+      <div class="row" style="margin-top:12px"><button type="button" class="btn btn-sm" id="add">+ Спортсмен</button>
+      <button type="button" class="btn btn-sm btn-ghost" id="pasteT">Вставить список из Excel</button></div>
+      <div id="pasteBox" hidden style="margin-top:12px"><label>Скопируйте строки из Excel в таком порядке столбцов: Ф.И.О. · Дата рождения · Пол (м/ж) · Вес · Кю</label>
+        <textarea id="paste" placeholder="Шәкен Алдияр	02.07.2021	м	17	0"></textarea>
+        <button type="button" class="btn btn-sm" id="pasteGo" style="margin-top:8px">Добавить из списка</button></div>
+    </div>
+    <div id="regmsg"></div>
+    <button class="btn btn-red" type="submit">Отправить заявку</button>
+  </form>`;
+  const rows = $('#rows');
+  const rowHTML = (a = {}) => `<tr><td class="i"></td>
+    <td><input data-f="name" value="${esc(a.name)}" placeholder="Фамилия Имя" style="min-width:180px"></td>
+    <td><input data-f="birth" type="date" value="${esc(a.birth)}"></td>
+    <td><select data-f="gender"><option value="">—</option><option value="M" ${a.gender === 'M' ? 'selected' : ''}>М</option><option value="F" ${a.gender === 'F' ? 'selected' : ''}>Ж</option></select></td>
+    <td><input data-f="weight" class="n" type="number" step="0.1" min="10" value="${esc(a.weight)}"></td>
+    <td><input data-f="kyu" class="n" value="${esc(a.kyu)}" placeholder="10"></td>
+    <td class="cc"></td><td><button type="button" class="x" title="Убрать">×</button></td></tr>`;
+  const readRow = tr => Object.fromEntries($$('[data-f]', tr).map(i => [i.dataset.f, i.value.trim()]));
+  const refresh = () => $$('tr', rows).forEach((tr, i) => {
+    tr.querySelector('.i').textContent = i + 1;
+    const a = readRow(tr); const c = a.name && catById(t, findCat(t, a));
+    tr.querySelector('.cc').innerHTML = !a.birth || !a.weight || !a.gender ? '' : c ? `<span class="cat-pill">${esc(catName(c))}</span>` : `<span class="cat-pill none">нет категории</span>`;
+  });
+  const add = a => { rows.insertAdjacentHTML('beforeend', rowHTML(a)); refresh(); };
+  for (let i = 0; i < 3; i++) add();
+  $('#add').onclick = () => add();
+  rows.oninput = rows.onchange = refresh;
+  rows.onclick = e => { if (e.target.classList.contains('x')) { e.target.closest('tr').remove(); refresh(); } };
+  $('#pasteT').onclick = () => { $('#pasteBox').hidden = !$('#pasteBox').hidden; };
+  $('#pasteGo').onclick = () => {
+    const lines = $('#paste').value.split(/\r?\n/).map(l => l.split('\t').map(s => s.trim())).filter(l => l[0]);
+    $$('tr', rows).forEach(tr => { if (!readRow(tr).name) tr.remove(); });
+    lines.forEach(([name, birth, g, w, kyu]) => add({ name, birth: normDate(birth), gender: normGender(g), weight: String(w || '').replace(',', '.'), kyu }));
+    $('#paste').value = ''; $('#pasteBox').hidden = true;
+  };
+  $('#regf').onsubmit = async e => {
+    e.preventDefault();
+    const f = new FormData(e.target), club = f.get('club').trim(), coach = f.get('coach').trim();
+    const list = $$('tr', rows).map(readRow).filter(a => a.name);
+    const bad = list.filter(a => !a.birth || !a.gender || !a.weight);
+    if (!list.length) return $('#regmsg').innerHTML = `<div class="note" style="margin-bottom:14px">Добавьте хотя бы одного спортсмена.</div>`;
+    if (bad.length) return $('#regmsg').innerHTML = `<div class="note" style="margin-bottom:14px">Заполните дату рождения, пол и вес у: ${bad.map(a => esc(a.name)).join(', ')}</div>`;
+    const btn = e.target.querySelector('[type=submit]'); btn.disabled = true;
+    const appId = uid(), now = new Date().toISOString();
+    const added = list.map(a => { const x = { id: uid(), ...a, weight: parseFloat(a.weight), club, coach, coachId: ME.user.id, app: appId, at: now }; x.catId = findCat(t, x); return x; });
+    try { if (MODE === 'local') t.athletes.push(...added); await API.addEntries(t, added); }
+    catch (err) { if (MODE === 'local') t.athletes = t.athletes.filter(a => !added.includes(a)); btn.disabled = false; return $('#regmsg').innerHTML = `<div class="note" style="margin-bottom:14px">Заявка не отправлена: ${esc(errText(err))}</div>`; }
+    if (MODE === 'supa') t.athletes.push(...added);
+    if (!ME.profile.club && club) { ME.profile.club = club; API.saveProfile(ME.profile).catch(() => { }); }
+    e.target.remove();
+    $('#regdone').innerHTML = `<div class="note ok" style="margin-bottom:16px">Заявка принята: ${added.length} ${plural(added.length, 'спортсмен', 'спортсмена', 'спортсменов')} от «${esc(club)}».</div>
+      <div class="row"><button class="btn btn-red" id="print">Распечатать эту заявку</button><button class="btn" id="more">Добавить ещё</button></div>`;
+    $('#print').onclick = () => printApp(t, club, coach, added);
+    $('#more').onclick = () => tabReg(t, el);
+    drawMine();
+  };
+}
+function printApp(t, club, coach, list) {
+  const w = window.open('', '_blank');
+  const rows = list.map((a, i) => { const c = catById(t, a.catId); return `<tr><td>${i + 1}</td><td>${esc(a.name)}</td><td>${fmtDate(a.birth)}</td><td>${ageOf(t, a) ?? ''}</td><td>${c ? esc(catShort(c)) : ''}</td><td>${a.weight}</td><td>${esc(a.kyu)}</td><td>${esc(a.coach)}</td></tr>`; }).join('');
+  w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Заявка — ${esc(club)}</title><style>body{font:14px 'Times New Roman',serif;margin:40px}h2,p.c{text-align:center}table{width:100%;border-collapse:collapse}td,th{border:1px solid #000;padding:5px 6px}th{font-weight:bold}.s{margin-top:36px;line-height:2.4}</style></head><body>
+  <h2>Заявка</h2><p class="c">на участие в турнире «${esc(t.name)}», г. ${esc(t.city)}, который пройдет ${fmtDate(t.date)}<br>от ${esc(club)}</p>
+  <table><tr><th>№ п/п</th><th>Ф.И.О.</th><th>Дата рождения</th><th>Полных лет</th><th>Весовая категория</th><th>Вес</th><th>Кю</th><th>Тренер</th></tr>${rows}</table>
+  <div class="s">Допуск команды: ___________________________<br>Врач: ________________<br>Тренер команды: ________________ ${esc(coach)}</div>
+  <script>window.onload=()=>window.print()<\/script></body></html>`);
+  w.document.close();
+}
+
+/* ---------- Участники ---------- */
+function tabPeople(t, el) {
+  const cs = sortCats(t.categories).filter(c => catAth(t, c.id).length);
+  const none = t.athletes.filter(a => !a.catId || !catById(t, a.catId));
+  const q0 = $('#q')?.value || '';
+  el.innerHTML = `<div class="row" style="margin-bottom:16px"><input id="q" placeholder="Поиск по фамилии или клубу" style="max-width:360px" value="${esc(q0)}"></div><div id="plist"></div>`;
+  const draw = q => {
+    q = q.toLowerCase();
+    const f = a => !q || (a.name + ' ' + a.club).toLowerCase().includes(q);
+    const block = (title, list) => { list = list.filter(f); return list.length ? `<div class="box"><h3>${esc(title)} <span class="muted">· ${list.length}</span></h3><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Ф.И.О.</th><th>Клуб</th><th>Лет</th><th>Вес</th><th>Кю</th></tr></thead><tbody>${list.map(a => `<tr><td>${esc(a.name)}</td><td>${esc(a.club)}</td><td>${ageOf(t, a) ?? ''}</td><td>${a.weight}</td><td>${esc(a.kyu)}</td></tr>`).join('')}</tbody></table></div></div>` : ''; };
+    $('#plist').innerHTML = (cs.map(c => block(catName(c), catAth(t, c.id))).join('') + (none.length ? block('Без категории', none) : '')) || '<p class="muted">Пока никто не зарегистрирован.</p>';
+  };
+  draw(q0); $('#q').oninput = e => draw(e.target.value);
+}
+
+/* ---------- Сетки ---------- */
+function bracketHTML(t, c, opts = {}) {
+  const br = t.brackets?.[c.id];
+  if (!br) return '<p class="muted">Жеребьёвка ещё не проведена.</p>';
+  const last = br.rounds.length - 1, nums = opts.nums || {};
+  const pr = (id, side, m, r) => {
+    const a = id && athlete(t, id), win = m.w && m.w === id;
+    return `<div class="bp ${side === 'a' ? 'aka' : 'shiro'} ${win && !m.bye ? 'win' : ''} ${m.w && !win ? 'lose' : ''}">${a ? esc(a.name) : id ? '<span class="muted">(снят)</span>' : r === 0 ? '<span class="muted">—</span>' : '<span class="muted">…</span>'}<span class="cl">${a ? esc(a.club || '') : '&nbsp;'}</span></div>`;
+  };
+  return `<div class="bracket">${br.rounds.map((R, r) => `<div class="round"><div class="round-h">${roundName(r, last)}</div><div class="round-m">${R.map((m, k) =>
+    `<div class="bm ${m.bye ? 'bye' : ''} ${opts.admin && m.a && m.b ? 'click' : ''}" data-r="${r}" data-k="${k}">${nums[m.id] ? `<span class="no">${nums[m.id]}</span>` : ''}${pr(m.a, 'a', m, r)}${pr(m.b, 'b', m, r)}</div>`).join('')}</div></div>`).join('')}</div>`;
+}
+function podiumHTML(t, c) {
+  const p = podium(t.brackets?.[c.id]); if (!p) return '<p class="muted" style="font-size:14px">Категория ещё не завершена</p>';
+  const ln = (id, n) => { const a = athlete(t, id); return a ? `<div><span class="medal m${n}">${n}</span><span>${esc(a.name)} <span class="muted">· ${esc(a.club)}</span></span></div>` : ''; };
+  return `<div class="pod">${ln(p.gold, 1)}${ln(p.silver, 2)}${p.bronze.map(id => ln(id, 3)).join('')}</div>`;
+}
+function tabBrackets(t, el, admin) {
+  const cs = sortCats(t.categories).filter(c => t.brackets?.[c.id]);
+  if (!cs.length) { el.innerHTML = '<p class="muted">Сетки появятся после жеребьёвки.</p>'; return; }
+  const sel = PAGE.cat && cs.find(c => c.id === PAGE.cat) ? PAGE.cat : cs[0].id;
+  const nums = matchNums(t);
+  el.innerHTML = `<div class="row" style="margin-bottom:16px"><select id="csel" style="max-width:420px">${cs.map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(catName(c))} · ${catAth(t, c.id).length} · татами ${c.mat}</option>`).join('')}</select></div>
+    <div class="box"><div id="bwrap"></div></div><div class="box"><h3>Призёры</h3><div id="pwrap"></div></div>`;
+  const draw = () => {
+    const c = catById(t, $('#csel').value); PAGE.cat = c.id;
+    $('#bwrap').innerHTML = bracketHTML(t, c, { admin, nums }); $('#pwrap').innerHTML = podiumHTML(t, c);
+    if (admin) $$('.bm.click', $('#bwrap')).forEach(b => b.onclick = () => adminMatch(t, c, +b.dataset.r, +b.dataset.k, () => tabBrackets(t, el, admin)));
+  };
+  $('#csel').onchange = draw; draw();
+  if (!admin && MODE === 'local') PAGE.onExt = k => { if (k === 'db') { const nt = Store.t(t.id); if (nt) tabBrackets(nt, el); } };
+}
+
+/* ---------- Татами онлайн ---------- */
+function tabLive(t, el) {
+  const draw = () => {
+    const nt = Store.t(t.id) || t;
+    el.innerHTML = `<div class="grid">${mats(nt).map(m => {
+      const s = Live.get(nt.id, m); const q = matQueue(nt, m).filter(x => x.m.a && x.m.b && !x.m.w).slice(0, 4);
+      return `<div><h3>Татами ${m}</h3>${s ? sbCard({ ...s, mat: m }) : `<div class="card muted">Сейчас нет боя</div>`}
+      <div style="margin-top:12px">${q.map(x => `<div class="qi"><b>${x.num}</b>${esc(catName(x.c))} · ${roundName(x.r, x.last)}<span class="vs">${esc(athlete(nt, x.m.a)?.name)} — ${esc(athlete(nt, x.m.b)?.name)}</span></div>`).join('') || '<p class="muted">Очередь пуста</p>'}</div>
+      <a class="btn btn-sm" style="margin-top:10px" href="#/tablo/${nt.id}/${m}" target="_blank">Открыть табло</a></div>`;
+    }).join('')}</div>`;
+  };
+  draw(); PAGE.onExt = draw;
+  livePoll(t.id); Live.poll(t.id).then(ch => ch && draw());
+  if (MODE === 'supa') timers.push(setInterval(async () => { if (await Store.refreshT(t.id).catch(() => null)) draw(); }, 15000));
+  timers.push(setInterval(() => mats(t).forEach((m, i) => { const s = Live.get(t.id, m); const el2 = $$('#tab .grid > div')[i]?.querySelector('[data-timer]'); if (s && el2) el2.textContent = fmtT(tRem(s.timer)); }), 250));
+}
+
+/* ---------- Итоги ---------- */
+function tabResults(t, el) {
+  const mt = medalTable(t), cs = sortCats(t.categories).filter(c => t.brackets?.[c.id]);
+  el.innerHTML = `<div class="box"><h3>Медальный зачёт по клубам</h3>${mt.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>Клуб</th><th>🥇</th><th>🥈</th><th>🥉</th><th>Всего</th></tr></thead><tbody>${mt.map((c, i) => `<tr><td>${i + 1}</td><td><b>${esc(c.club)}</b></td><td>${c.g}</td><td>${c.s}</td><td>${c.b}</td><td>${c.g + c.s + c.b}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Пока нет завершённых категорий.</p>'}</div>
+  <div class="grid">${cs.map(c => `<div class="card"><h3 style="font-size:16px">${esc(catName(c))}</h3>${podiumHTML(t, c)}</div>`).join('')}</div>
+  <div class="row noprint" style="margin-top:18px"><button class="btn btn-sm" onclick="window.print()">Распечатать</button><button class="btn btn-sm" id="xls">Скачать итоги (Excel)</button></div>`;
+  $('#xls').onclick = () => {
+    const L = [['Категория', 'Место', 'Ф.И.О.', 'Клуб', 'Тренер']];
+    cs.forEach(c => { const p = podium(t.brackets[c.id]); if (!p) return; [[p.gold, 1], [p.silver, 2], ...p.bronze.map(b => [b, 3])].forEach(([id, n]) => { const a = athlete(t, id); if (a) L.push([catName(c), n, a.name, a.club, a.coach]); }); });
+    L.push([], ['Клуб', 'Золото', 'Серебро', 'Бронза']); mt.forEach(c => L.push([c.club, c.g, c.s, c.b]));
+    download(`Итоги — ${t.name}.csv`, csv(L), 'text/csv');
+  };
+  if (MODE === 'local') PAGE.onExt = k => { if (k === 'db') { const nt = Store.t(t.id); if (nt) tabResults(nt, el); } };
+}
+
+/* ============================================================
+   Организатор
+   ============================================================ */
+function pageAdminList() {
+  if (!ME) return needLogin('Создавать и проводить турниры могут только организаторы.');
+  if (!isOrg()) return noAccess();
+  const ts = Store.data.tournaments.filter(isOwner).sort(byDate).reverse();
+  app.innerHTML = `<div class="wrap phead"><span class="eyebrow">Кабинет организатора</span><h1>Мои турниры</h1>
+  <div class="row" style="margin:18px 0 24px"><button class="btn btn-red" id="new">+ Создать турнир</button>
+  <button class="btn btn-sm" id="exp">Скачать резервную копию</button><a class="btn btn-sm btn-ghost" href="#/account">Ключи для организаторов</a></div>
+  ${MODE === 'local' ? `<div class="note" style="margin-bottom:20px">Демо-режим: данные хранятся только в этом браузере.</div>` : ''}
+  ${ts.length ? `<div class="grid">${ts.map(t => `<div class="card tcard"><div class="row" style="justify-content:space-between"><span class="badge ${t.status}">${STATUS[t.status]}</span><span class="muted">${fmtDate(t.date)}</span></div><h3>${esc(t.name)}</h3><div class="muted">${t.athletes.length} участников</div><div class="row"><a class="btn btn-sm btn-red" href="#/admin/${t.id}">Управлять</a><a class="btn btn-sm" href="#/t/${t.id}">Страница</a></div></div>`).join('')}</div>` : '<p class="muted">У вас пока нет турниров. Нажмите «Создать турнир».</p>'}</div><div style="height:40px"></div>`;
+  $('#new').onclick = async () => {
+    const t = newTournament({ owner: ME.user.id });
+    await safe(API.createT(t), 'Турнир не создан');
+    if (MODE === 'supa') Store.data.tournaments.push(t);
+    location.hash = `#/admin/${t.id}`;
+  };
+  $('#exp').onclick = async () => {
+    const full = []; for (const t of ts) full.push(MODE === 'supa' ? await API.loadOne(t.id) : t);
+    download(`турниры-копия-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({ tournaments: full }, null, 1), 'application/json');
+  };
+}
+function pageAdmin(t, tab) {
+  const tabs = [['main', 'Основное'], ['cats', 'Категории'], ['people', 'Участники'], ['draw', 'Жеребьёвка и сетки'], ['mats', 'Судейство и табло'], ['results', 'Итоги']];
+  app.innerHTML = `<div class="wrap phead"><a href="#/admin" class="muted">← Мои турниры</a>
+    <h1 style="margin-top:10px">${esc(t.name)}</h1><div class="row"><span class="badge ${t.status}">${STATUS[t.status]}</span><a class="muted" href="#/t/${t.id}">Открыть публичную страницу →</a></div>
+    <div class="tabs">${tabs.map(([k, l]) => `<a href="#/admin/${t.id}/${k}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div><div id="tab"></div></div><div style="height:40px"></div>`;
+  const el = $('#tab');
+  ({ main: admMain, cats: admCats, people: admPeople, draw: admDraw, mats: admMats, results: tabResults }[tab] || admMain)(t, el);
+}
+function admMain(t, el) {
+  const f = (k, l, type = 'text', extra = '') => `<div><label>${l}</label><input name="${k}" type="${type}" value="${esc(t[k])}" ${extra}></div>`;
+  el.innerHTML = `<form id="mf"><div class="box"><h3>Турнир</h3><div class="fgrid">
+    ${f('name', 'Название')}${f('date', 'Дата', 'date')}${f('city', 'Город')}${f('place', 'Место проведения')}${f('deadline', 'Заявки до', 'date')}${f('fee', 'Стартовый взнос')}
+    <div><label>Статус</label><select name="status">${Object.entries(STATUS).map(([k, v]) => `<option value="${k}" ${t.status === k ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+    ${f('mats', 'Количество татами (1–4)', 'number', 'min=1 max=4')}${f('duration', 'Время боя, сек', 'number', 'min=30 step=15')}${f('ext', 'Доп. время, сек', 'number', 'min=0 step=15')}
+    </div><p class="muted" style="font-size:14px;margin:12px 0 0">Статус «Регистрация открыта» — тренеры могут подавать и отзывать заявки. В остальных статусах заявки закрыты.</p>
+    <div style="margin-top:14px"><label>Описание / положение</label><textarea name="about">${esc(t.about)}</textarea></div></div>
+    <div class="row"><button class="btn btn-red">Сохранить</button><span id="saved" class="muted"></span><span style="flex:1"></span><button type="button" class="btn btn-sm btn-ghost" id="del">Удалить турнир</button></div></form>`;
+  $('#mf').onsubmit = async e => {
+    e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
+    Object.assign(t, d, { mats: Math.min(4, Math.max(1, +d.mats || 1)), duration: +d.duration || 90, ext: +d.ext || 0 });
+    t.categories.forEach(c => { if (!mats(t).includes(c.mat)) c.mat = 'A'; });
+    await safe(API.saveMeta(t), 'Не сохранилось'); pageAdmin(t, 'main'); $('#saved').textContent = 'Сохранено ✓';
+  };
+  $('#del').onclick = async () => {
+    if (!confirm(`Удалить турнир «${t.name}» со всеми заявками и сетками? Это нельзя отменить.`)) return;
+    await safe(API.deleteT(t)); if (MODE === 'supa') Store.data.tournaments = Store.data.tournaments.filter(x => x.id !== t.id); location.hash = '#/admin';
+  };
+}
+function admCats(t, el) {
+  const draw = () => {
+    const cs = sortCats(t.categories);
+    el.innerHTML = `<div class="box"><div class="row" style="justify-content:space-between;margin-bottom:12px"><h3 style="margin:0">Категории · ${cs.length}</h3>
+      <div class="row"><button class="btn btn-sm" id="addc">+ Категория</button><button class="btn btn-sm" id="std">Стандартная сетка</button><button class="btn btn-sm" id="empty">Убрать пустые</button><button class="btn btn-sm btn-red" id="reassign">Распределить участников заново</button></div></div>
+      <p class="muted" style="font-size:14px">Возраст — полных лет на день турнира. «Вес до» — включительно. Для открытой категории оставьте «Вес до» пустым и укажите «Свыше».</p>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Название</th><th>Пол</th><th>Возраст от</th><th>до</th><th>Вес до</th><th>Свыше</th><th>Татами</th><th>Чел.</th><th></th></tr></thead><tbody>
+      ${cs.map(c => `<tr data-id="${c.id}"><td style="min-width:220px">${esc(catName(c))}</td>
+        <td><select data-f="g"><option value="M" ${c.g === 'M' ? 'selected' : ''}>М</option><option value="F" ${c.g === 'F' ? 'selected' : ''}>Ж</option></select></td>
+        <td><input class="n" type="number" data-f="a1" value="${c.a1}"></td><td><input class="n" type="number" data-f="a2" value="${c.a2}"></td>
+        <td><input class="n" type="number" step="0.5" data-f="w2" value="${c.w2 ?? ''}"></td><td><input class="n" type="number" step="0.5" data-f="w1" value="${c.w1 ?? ''}"></td>
+        <td><select data-f="mat">${mats(t).map(m => `<option ${c.mat === m ? 'selected' : ''}>${m}</option>`).join('')}</select></td>
+        <td>${catAth(t, c.id).length}</td><td><button class="x" title="Удалить">×</button></td></tr>`).join('')}
+      </tbody></table></div></div>`;
+    const save = () => safe(API.saveMeta(t), 'Не сохранилось');
+    $$('tbody tr', el).forEach(tr => {
+      const c = catById(t, tr.dataset.id);
+      tr.onchange = async e => { const k = e.target.dataset.f, v = e.target.value; c[k] = k === 'g' || k === 'mat' ? v : v === '' ? null : +v; await save(); draw(); };
+      tr.querySelector('.x').onclick = async () => {
+        if (catAth(t, c.id).length && !confirm('В категории есть участники. Удалить?')) return;
+        t.categories = t.categories.filter(x => x !== c);
+        const moved = catAth(t, c.id); moved.forEach(a => a.catId = null);
+        await save(); await safe(API.saveEntries(t, moved));
+        if (t.brackets[c.id]) { delete t.brackets[c.id]; await safe(API.saveAllBrackets(t)); }
+        draw();
+      };
+    });
+    $('#addc').onclick = async () => { t.categories.push({ id: uid(), g: 'M', a1: 8, a2: 9, w1: null, w2: 30, mat: 'A' }); await save(); draw(); };
+    $('#std').onclick = async () => { if (!confirm('Добавить стандартную сетку категорий (дети, юноши, взрослые)? Существующие останутся.')) return; t.categories.push(...defaultCats()); await save(); draw(); };
+    $('#empty').onclick = async () => { t.categories = t.categories.filter(c => catAth(t, c.id).length); await save(); draw(); };
+    $('#reassign').onclick = async () => {
+      const changed = t.athletes.filter(a => { const n = findCat(t, a); if (n !== a.catId) { a.catId = n; return true; } return false; });
+      await safe(API.saveEntries(t, changed)); draw(); alert(`Готово. Изменено: ${changed.length}. Если жеребьёвка уже была — проведите её заново.`);
+    };
+  };
+  draw();
+}
+function admPeople(t, el) {
+  const cs = sortCats(t.categories);
+  const draw = () => {
+    const list = t.athletes.slice().sort((a, b) => (a.club || '').localeCompare(b.club || '') || a.name.localeCompare(b.name));
+    const noCat = list.filter(a => !catById(t, a.catId)).length;
+    el.innerHTML = `<div class="box"><div class="row" style="justify-content:space-between;margin-bottom:12px"><h3 style="margin:0">Участники · ${list.length}</h3>
+      <div class="row"><a class="btn btn-sm" href="#/t/${t.id}/reg">+ Добавить участников</a><button class="btn btn-sm" id="csv">Скачать список (Excel)</button></div></div>
+      ${noCat ? `<div class="note" style="margin-bottom:12px">Без категории: ${noCat}. Выберите категорию вручную или добавьте подходящую во вкладке «Категории».</div>` : ''}
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Ф.И.О.</th><th>Клуб</th><th>Пол</th><th>Лет</th><th>Вес</th><th>Кю</th><th>Категория</th><th></th></tr></thead><tbody>
+      ${list.map(a => `<tr data-id="${a.id}" class="${catById(t, a.catId) ? '' : 'warn'}"><td>${esc(a.name)}<div class="muted" style="font-size:12px">${esc(a.coach || '')}</div></td><td>${esc(a.club)}</td><td>${a.gender === 'F' ? 'Ж' : 'М'}</td><td>${ageOf(t, a) ?? ''}</td>
+        <td><input class="n" type="number" step="0.1" data-f="weight" value="${a.weight}"></td><td>${esc(a.kyu)}</td>
+        <td><select data-f="catId" style="min-width:220px"><option value="">— нет —</option>${cs.map(c => `<option value="${c.id}" ${a.catId === c.id ? 'selected' : ''}>${esc(catName(c))}</option>`).join('')}</select></td>
+        <td><button class="x" title="Удалить">×</button></td></tr>`).join('')}
+      </tbody></table></div></div>`;
+    $$('tbody tr', el).forEach(tr => {
+      const a = athlete(t, tr.dataset.id);
+      tr.onchange = async e => { if (e.target.dataset.f === 'weight') { a.weight = parseFloat(e.target.value); a.catId = findCat(t, a); } else a.catId = e.target.value || null; await safe(API.saveEntries(t, [a])); draw(); };
+      tr.querySelector('.x').onclick = async () => { if (!confirm(`Удалить ${a.name}?`)) return; t.athletes = t.athletes.filter(x => x !== a); await safe(API.deleteEntry(t, a)); draw(); };
+    });
+    $('#csv').onclick = () => download(`Участники — ${t.name}.csv`, csv([['Ф.И.О.', 'Дата рождения', 'Лет', 'Пол', 'Вес', 'Кю', 'Клуб', 'Тренер', 'Категория'], ...list.map(a => [a.name, fmtDate(a.birth), ageOf(t, a), a.gender === 'F' ? 'Ж' : 'М', a.weight, a.kyu, a.club, a.coach, catById(t, a.catId) ? catName(catById(t, a.catId)) : ''])]), 'text/csv');
+  };
+  draw();
+}
+function admDraw(t, el) {
+  const cs = sortCats(t.categories).filter(c => catAth(t, c.id).length);
+  const has = Object.keys(t.brackets || {}).length;
+  const played = Object.values(t.brackets || {}).some(br => br.rounds.flat().some(m => m.w && !m.bye));
+  el.innerHTML = `<div class="box"><div class="row" style="justify-content:space-between"><div><h3 style="margin:0">Жеребьёвка</h3><p class="muted" style="margin:6px 0 0;font-size:14px">${cs.length} категорий с участниками. Одноклубники разводятся по разным половинам сетки.${t.status === 'reg' ? ' <b class="red">Регистрация ещё открыта — закройте её перед жеребьёвкой (вкладка «Основное»).</b>' : ''}</p></div>
+    <button class="btn btn-red" id="drawAll">${has ? 'Провести жеребьёвку заново' : 'Провести жеребьёвку'}</button></div></div>
+    <p class="muted" style="font-size:14px">Нажмите на бой в сетке, чтобы вручную записать победителя или отменить результат.</p><div id="bt"></div>`;
+  $('#drawAll').onclick = async () => {
+    if (played && !confirm('Уже есть проведённые бои. Новая жеребьёвка сотрёт все результаты. Продолжить?')) return;
+    drawAll(t); await safe(API.saveAllBrackets(t), 'Сетки не сохранились'); admDraw(t, el);
+  };
+  tabBrackets(t, $('#bt'), true);
+}
+function adminMatch(t, c, r, k, done) {
+  const m = t.brackets[c.id].rounds[r][k], A = athlete(t, m.a), B = athlete(t, m.b), md = $('#modal');
+  md.innerHTML = `<div class="card"><h3>${esc(catName(c))}</h3><p class="muted">${roundName(r, t.brackets[c.id].rounds.length - 1)}</p>
+    ${m.w ? `<p>Победитель: <b>${esc(athlete(t, m.w)?.name)}</b></p><div class="row"><button class="btn btn-sm" id="undo">Отменить результат</button><button class="btn btn-sm btn-ghost" id="cl">Закрыть</button></div>`
+      : `<p>Кто победил?</p><div class="row"><button class="btn btn-red" id="wa">${esc(A?.name)}</button><button class="btn" id="wb">${esc(B?.name)}</button></div><div class="row" style="margin-top:12px"><button class="btn btn-sm btn-ghost" id="cl">Отмена</button></div>`}</div>`;
+  md.hidden = false;
+  const close = () => { md.hidden = true; md.innerHTML = ''; };
+  md.onclick = e => { if (e.target === md) close(); };
+  $('#cl').onclick = close;
+  if (m.w) $('#undo').onclick = async () => { if (!undoResult(t.brackets[c.id], r, k)) alert('Сначала отмените результат следующего боя.'); else await safe(API.saveBracket(t, c.id)); close(); done(); };
+  else {
+    $('#wa').onclick = async () => { close(); await setResult(t, c.id, r, k, 'a', { aw: 0, bw: 0, how: 'manual' }); done(); };
+    $('#wb').onclick = async () => { close(); await setResult(t, c.id, r, k, 'b', { aw: 0, bw: 0, how: 'manual' }); done(); };
+  }
+}
+function admMats(t, el) {
+  el.innerHTML = `<p class="muted">Откройте пульт судьи на ноутбуке/планшете секретаря (нужно войти под вашим аккаунтом организатора), а табло — на телевизоре или проекторе (во весь экран: клавиша F). Табло можно открыть на любом устройстве — оно обновляется через интернет. Если табло на том же ноутбуке (второй монитор) — обновляется мгновенно.</p>
+  <div class="grid">${mats(t).map(m => { const q = matQueue(t, m); const left = q.filter(x => !x.m.w).length; return `<div class="card"><h3>Татами ${m}</h3><p class="muted">${t.categories.filter(c => c.mat === m && catAth(t, c.id).length).length} категорий · осталось боёв: ${left} из ${q.length}</p>
+    <div class="row"><a class="btn btn-red btn-sm" href="#/judge/${t.id}/${m}" target="_blank">Пульт судьи</a><a class="btn btn-sm" href="#/tablo/${t.id}/${m}" target="_blank">Табло зала</a></div></div>`; }).join('')}</div>
+  <p class="muted" style="margin-top:18px">Распределить категории по татами можно во вкладке «Категории» (столбец «Татами»).</p>`;
+}
+
+/* ============================================================
+   Пульт судьи
+   ============================================================ */
+async function pageJudge(t0, mat) {
+  let t = t0, pending = null;
+  await Live.poll(t.id);
+  let st = Live.get(t.id, mat);
+  const save = () => Live.set(t.id, mat, st);
+  const ready = () => matQueue(t, mat).filter(x => x.m.a && x.m.b && !x.m.w);
+  const load = q => {
+    const A = athlete(t, q.m.a) || { name: '?' }, B = athlete(t, q.m.b) || { name: '?' };
+    st = { mid: q.m.id, cid: q.c.id, r: q.r, k: q.k, num: q.num, cat: catName(q.c), round: roundName(q.r, q.last), aka: { name: A.name, club: A.club }, shiro: { name: B.name, club: B.club }, aw: 0, bw: 0, ac: 0, bc: 0, timer: { rem: t.duration * 1000, run: false, at: 0 }, winner: null, how: null };
+    pending = null; save(); draw();
+  };
+  const stop = () => { if (st.timer.run) { st.timer = { rem: tRem(st.timer), run: false, at: 0 }; } };
+  const decide = (side, how) => { stop(); pending = { side, how }; st.winner = side; st.how = how; save(); draw(); };
+  const act = {
+    toggle() { if (!st || st.winner) return; st.timer = st.timer.run ? { rem: tRem(st.timer), run: false, at: 0 } : { rem: st.timer.rem || t.duration * 1000, run: true, at: Date.now() }; save(); draw(); },
+    reset() { st.timer = { rem: t.duration * 1000, run: false, at: 0 }; save(); draw(); },
+    ext() { st.timer = { rem: t.ext * 1000, run: false, at: 0 }; st.round = st.round.replace(/ · доп\..*/, '') + ' · доп. время'; save(); draw(); },
+    w(s, d) { const k = s + 'w'; st[k] = Math.max(0, st[k] + d); save(); if (st[k] >= 2) decide(s, 'waza'); else draw(); },
+    ippon(s) { decide(s, 'ippon'); },
+    c(s, d) { const k = s + 'c'; st[k] = Math.min(4, Math.max(0, st[k] + d)); save(); if (st[k] >= 4) decide(s === 'a' ? 'b' : 'a', 'shikkaku'); else draw(); },
+    win(s) { decide(s, 'hantei'); },
+    cancel() { pending = null; st.winner = null; st.how = null; save(); draw(); },
+    async commit() {
+      const br = t.brackets?.[st.cid]; const m = br?.rounds[st.r]?.[st.k];
+      if (!m || m.id !== st.mid) { alert('Этот бой больше не найден в сетке (возможно, была новая жеребьёвка).'); return; }
+      const side = pending?.side || st.winner;
+      if (!m.w) await setResult(t, st.cid, st.r, st.k, side, { aw: st.aw, bw: st.bw, ac: st.ac, bc: st.bc, how: pending?.how || st.how });
+      pending = null; save(); draw();
+    },
+    next() { const q = ready()[0]; if (q) load(q); else { st = null; save(); draw(); } },
+  };
+  const HOW = { waza: 'ваза-ари авасэтэ иппон', ippon: 'иппон', hantei: 'решение судей', shikkaku: 'дисквалификация соперника', manual: '' };
+  function draw() {
+    document.title = `Пульт · татами ${mat}`;
+    const q = ready(), m = st && t.brackets?.[st.cid]?.rounds[st.r]?.[st.k], committed = st && m && m.w;
+    const side = (s, tag) => { const p = s === 'a' ? st.aka : st.shiro; return `<div class="jside ${s === 'a' ? 'aka' : 'shiro'}"><div class="tag">${tag}</div><div><div class="who">${esc(p.name)}</div><div class="club">${esc(p.club)}</div></div>
+      <div class="jscore">${st[s + 'w']}</div><div class="jcnt"><span>Ваза-ари: ${st[s + 'w']}</span><span>Чуй: ${st[s + 'c']}</span></div>
+      <div class="jbtns"><button data-a="w" data-s="${s}" data-d="1">+ Ваза-ари</button><button data-a="w" data-s="${s}" data-d="-1">− Ваза-ари</button>
+      <button data-a="c" data-s="${s}" data-d="1">+ Чуй</button><button data-a="c" data-s="${s}" data-d="-1">− Чуй</button>
+      <button data-a="ippon" data-s="${s}">ИППОН</button><button data-a="win" data-s="${s}">Хантей</button></div></div>`; };
+    app.innerHTML = `<div class="wrap"><div class="judge"><div>
+      <div class="jtop"><div><a class="muted" href="#/admin/${t.id}/mats">← ${esc(t.name)}</a><h2 style="font-size:26px;margin:4px 0 0">Пульт судьи · Татами ${mat}</h2></div>
+        <div class="row">${mats(t).map(x => `<a class="btn btn-xs ${x === mat ? 'btn-red' : ''}" href="#/judge/${t.id}/${x}">${x}</a>`).join('')}<a class="btn btn-sm" href="#/tablo/${t.id}/${mat}" target="_blank">Открыть табло ↗</a></div></div>
+      ${st ? `<div class="muted" style="margin-bottom:10px"><b style="color:#fff">${esc(st.num)}</b> · ${esc(st.cat)} · ${esc(st.round)}</div>
+      <div class="jboard">${side('a', 'АКА')}
+        <div class="jmid"><div class="jtime" id="jt">${fmtT(tRem(st.timer))}</div>
+          <button class="btn ${st.timer.run ? '' : 'btn-red'}" data-a="toggle" ${st.winner ? 'disabled' : ''}>${st.timer.run ? '❚❚ Стоп' : '▶ Старт'}</button>
+          <button class="btn btn-sm" data-a="reset">Сброс времени</button><button class="btn btn-sm" data-a="ext">Доп. время ${fmtT(t.ext * 1000)}</button>
+          <span class="muted" style="font-size:12px;text-align:center">Пробел — старт/стоп</span></div>
+        ${side('b', 'ШИРО')}</div>
+      ${st.winner ? `<div class="res-bar"><div><b style="font-size:20px">Победа ${st.winner === 'a' ? 'АКА' : 'ШИРО'}: ${esc((st.winner === 'a' ? st.aka : st.shiro).name)}</b><div class="muted">${HOW[st.how] || ''}</div></div>
+        <div class="row">${committed ? `<span class="badge reg">Записано в сетку</span><button class="btn btn-red" data-a="next">Следующий бой →</button>` : `<button class="btn btn-ghost" data-a="cancel">Отменить</button><button class="btn btn-red" data-a="commit">Записать результат</button>`}</div></div>` : ''}`
+      : `<div class="card" style="text-align:center;padding:48px"><h3>Нет текущего боя</h3><p class="muted">${q.length ? 'Выберите бой из очереди справа или начните следующий.' : (Object.keys(t.brackets || {}).length ? 'Все бои на этом татами проведены.' : 'Сначала проведите жеребьёвку.')}</p>${q.length ? `<button class="btn btn-red" data-a="next">Начать бой ${q[0].num} →</button>` : ''}</div>`}
+      </div>
+      <div><h3>Очередь · ${q.length}</h3><div class="queue">${q.map(x => `<div class="qi ${st && st.mid === x.m.id ? 'cur' : ''}" data-mid="${x.m.id}"><b>${x.num}</b>${esc(catName(x.c))} · ${roundName(x.r, x.last)}<span class="vs"><span class="red">${esc(athlete(t, x.m.a)?.name)}</span> — ${esc(athlete(t, x.m.b)?.name)}</span></div>`).join('') || '<p class="muted">Пусто</p>'}</div></div>
+    </div></div>`;
+    $$('[data-a]').forEach(b => b.onclick = () => { const a = b.dataset.a, s = b.dataset.s, d = +b.dataset.d; act[a](s, d); });
+    $$('.qi[data-mid]').forEach(el => el.onclick = () => { if (st && !st.winner && (st.aw || st.bw || st.timer.rem < t.duration * 1000) && !confirm('Текущий бой не завершён. Переключиться?')) return; load(q.find(x => x.m.id === el.dataset.mid)); });
+  }
+  document.onkeydown = e => { if (e.code === 'Space' && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) { e.preventDefault(); act.toggle(); } };
+  timers.push(setInterval(() => {
+    if (!st) return; const r = tRem(st.timer), el = $('#jt');
+    if (el) { el.textContent = fmtT(r); el.classList.toggle('low', r <= 10000); }
+    if (st.timer.run && r <= 0) { st.timer = { rem: 0, run: false, at: 0 }; save(); beep(); draw(); }
+  }, 200));
+  if (MODE === 'local') PAGE.onExt = k => { if (k === 'db') { t = Store.t(t.id) || t; draw(); } };
+  draw();
+}
+
+/* ============================================================
+   Табло зала
+   ============================================================ */
+function pageTablo(t, mat) {
+  document.body.classList.add('tablo'); document.title = `Табло · татами ${mat}`;
+  let lastRem = 0;
+  const pen = n => `<span class="tb-pen">ЧУЙ ${[1, 2, 3, 4].map(i => `<i class="${i <= n ? 'on' : ''}"></i>`).join('')}</span>`;
+  function draw() {
+    const nt = Store.t(t.id) || t, st = Live.get(t.id, mat);
+    if (!st) {
+      const q = matQueue(nt, mat).filter(x => x.m.a && x.m.b && !x.m.w).slice(0, 3);
+      app.innerHTML = `<div class="tb"><div class="tb-top"><span>ТАТАМИ <b>${mat}</b></span><span>${esc(nt.name)}</span></div>
+        <div class="tb-wait"><h1>ТАТАМИ ${mat}</h1>${q.length ? `<div>Следующие бои:</div>${q.map(x => `<div><b style="color:#fff">${x.num}</b> · ${esc(athlete(nt, x.m.a)?.name)} — ${esc(athlete(nt, x.m.b)?.name)}</div>`).join('')}` : '<div>Ожидание боя</div>'}</div></div><a class="btn btn-xs tb-exit" href="#/t/${t.id}/live">✕</a>`;
+      return;
+    }
+    const sd = (s, tag) => { const p = s === 'a' ? st.aka : st.shiro; return `<div class="tb-side ${s === 'a' ? 'aka' : 'shiro'}"><div><div class="tb-tag">${tag}</div><div class="tb-name">${esc(p.name)}</div><div class="tb-club">${esc(p.club)}</div></div><div class="tb-score">${st[s + 'w']}</div>${pen(st[s + 'c'])}</div>`; };
+    app.innerHTML = `<div class="tb"><div class="tb-top"><span>ТАТАМИ <b>${mat}</b> · ${esc(st.num)}</span><span>${esc(st.cat)}</span><span><b>${esc(st.round)}</b></span></div>
+      <div class="tb-main">${sd('a', 'АКА')}${sd('b', 'ШИРО')}<div class="tb-time" id="tbt">${fmtT(tRem(st.timer))}</div>
+      ${st.winner ? `<div class="tb-win"><span>ПОБЕДА ${st.winner === 'a' ? 'АКА' : 'ШИРО'}</span></div>` : ''}</div></div><a class="btn btn-xs tb-exit" href="#/t/${t.id}/live">✕</a>`;
+  }
+  draw(); PAGE.onExt = draw;
+  livePoll(t.id, 1000); Live.poll(t.id).then(ch => ch && draw());
+  if (MODE === 'supa') timers.push(setInterval(async () => { if (!Live.get(t.id, mat) && await Store.refreshT(t.id).catch(() => null)) draw(); }, 20000));
+  timers.push(setInterval(() => {
+    const st = Live.get(t.id, mat), el = $('#tbt'); if (!st || !el) return;
+    const r = tRem(st.timer); el.textContent = fmtT(r); el.classList.toggle('low', r <= 10000);
+    if (lastRem > 0 && r <= 0) beep();
+    lastRem = r;
+  }, 200));
+  document.onkeydown = e => { if (e.key === 'f' || e.key === 'F') document.documentElement.requestFullscreen?.(); };
+}
+
+/* ============================================================ */
+$('#brand').textContent = SITE.brand;
+$('#ftr-org').textContent = `${SITE.org} · ${SITE.city}`;
+$('#ftr-wa').href = `https://wa.me/${SITE.whatsapp}`;
+(async () => {
+  try { ME = await API.me(); } catch (e) { ME = null; }
+  if (sb) sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT') { ME = null; renderNav(); } });
+  route();
+})();
