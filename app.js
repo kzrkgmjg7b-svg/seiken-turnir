@@ -44,7 +44,64 @@ function download(name, text, type) {
   const blob = new Blob([text], { type }); const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-const csv = L => '﻿' + L.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
+/* ---------- Excel: шаблон заявки и чтение заполненного файла ---------- */
+let xlsxLib = null;
+function loadXLSX() {
+  if (window.XLSX) return Promise.resolve(window.XLSX);
+  return xlsxLib ||= new Promise((ok, no) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js';
+    s.onload = () => ok(window.XLSX); s.onerror = () => { xlsxLib = null; no(new Error('Не удалось загрузить модуль Excel. Проверьте интернет.')); };
+    document.head.appendChild(s);
+  });
+}
+const TPL_HEAD = ['Фамилия *', 'Имя *', 'Дата рождения (ДД.ММ.ГГГГ) *', 'Вес (кг) *', 'Пол (М/Ж) *', 'Разряд (Кю)', 'Клуб/Школа', 'Тренер'];
+async function downloadTemplate(t) {
+  const X = await loadXLSX();
+  const rows = [
+    [`ЗАЯВКА НА УЧАСТИЕ — ${t.name}${t.date ? ' · ' + fmtDate(t.date) : ''}`],
+    ['Обязательные поля отмечены *. Одна строка — один спортсмен. Дату пишите как 02.07.2015, вес — числом (например 27.5), пол — М или Ж. Категорию сайт подберёт сам по полу, возрасту и весу. НЕ удаляйте строки 1–3. Заполненный файл загрузите на сайте кнопкой «Загрузить заполненный Excel».'],
+    TPL_HEAD,
+  ];
+  const ws = X.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [18, 15, 26, 10, 11, 13, 24, 22].map(wch => ({ wch }));
+  ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 7 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: 7 } }];
+  ws['!rows'] = [{ hpt: 22 }, { hpt: 60 }, { hpt: 20 }];
+  // даты — как текст, чтобы Excel не путал день и месяц
+  for (let r = 3; r < 203; r++) ws[X.utils.encode_cell({ r, c: 2 })] = { t: 's', v: '', z: '@' };
+  ws['!ref'] = X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: 202, c: 7 } });
+  const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, ws, 'Заявка');
+  X.writeFile(wb, `Шаблон заявки — ${t.name}.xlsx`.replace(/[\\/:*?"<>|]/g, ''));
+}
+function xlDate(v) {
+  if (typeof v === 'number' && v > 1000) { const d = new Date(Math.round((v - 25569) * 864e5)); return d.toISOString().slice(0, 10); }
+  return normDate(v);
+}
+// Понимает и наш шаблон, и похожие таблицы: ищет строку заголовков и колонки по названиям
+async function readEntriesXLSX(file) {
+  const X = await loadXLSX();
+  const wb = X.read(await file.arrayBuffer());
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const L = X.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' });
+  const hi = L.findIndex(r => r.some(c => /^\s*(фамилия|ф\.?\s*и\.?\s*о)/i.test(String(c))));
+  if (hi < 0) throw new Error('В файле не найдена строка заголовков (Фамилия, Имя…). Скачайте шаблон и заполните его.');
+  const H = L[hi].map(c => String(c).toLowerCase());
+  const col = re => H.findIndex(h => re.test(h));
+  const C = { sur: col(/^\s*фамилия/), first: col(/^\s*имя/), fio: col(/ф\.?\s*и\.?\s*о/), birth: col(/рожд/), weight: col(/^\s*вес/), gender: col(/^\s*(пол|м\/ж)(?![а-яё])/),
+    kyu: col(/кю|разряд|пояс/), club: H.findIndex(h => /клуб|школ|команд/.test(h) && !/ката/.test(h)), coach: col(/тренер/) };
+  const get = (r, k) => C[k] < 0 ? '' : String(r[C[k]] ?? '').trim();
+  const out = [];
+  for (const r of L.slice(hi + 1)) {
+    const name = C.fio >= 0 && get(r, 'fio') ? get(r, 'fio') : [get(r, 'sur'), get(r, 'first')].filter(Boolean).join(' ');
+    if (!name) continue;
+    const bv = C.birth < 0 ? '' : r[C.birth];
+    out.push({ name, birth: xlDate(bv), gender: normGender(get(r, 'gender')), weight: get(r, 'weight').replace(',', '.').replace(/[^\d.]/g, ''),
+      kyu: get(r, 'kyu').replace(/\s*(кю|kyu)\s*$/i, ''), club: get(r, 'club'), coach: get(r, 'coach') });
+  }
+  if (!out.length) throw new Error('В файле нет ни одного спортсмена под заголовками.');
+  return out;
+}
+const csv = L =>'﻿' + L.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
 function tRem(tm) { return Math.max(0, tm.run ? tm.rem - (Date.now() - tm.at) : tm.rem); }
 function fmtT(ms) { const s = Math.ceil(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
 function beep() {
@@ -757,6 +814,12 @@ async function tabReg(t, el) {
       <div><label>Клуб / команда *</label><input name="club" required value="${esc(ME.profile.club)}"></div>
       <div><label>Тренер *</label><input name="coach" required value="${esc(ME.profile.full_name)}"></div>
     </div></div>
+    <div class="box xl-box"><h3>Заявка через Excel</h3>
+      <ol class="xl-steps"><li>Скачайте шаблон и заполните его — одна строка на спортсмена.</li><li>Загрузите заполненный файл — спортсмены сами появятся в таблице ниже.</li><li>Проверьте категории и нажмите «Отправить заявку».</li></ol>
+      <div class="row"><button type="button" class="btn btn-sm" id="xlTpl">↓ Скачать шаблон Excel</button>
+      <label class="btn btn-sm btn-red" style="margin:0">↑ Загрузить заполненный Excel<input type="file" id="xlFile" accept=".xlsx,.xls,.csv" hidden></label></div>
+      <div id="xlmsg"></div>
+    </div>
     <div class="box"><h3>Спортсмены</h3>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>Ф.И.О.</th><th>Дата рождения</th><th>Пол</th><th>Вес, кг</th><th>Кю</th><th>Категория</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
       <div class="row" style="margin-top:12px"><button type="button" class="btn btn-sm" id="add">+ Спортсмен</button>
@@ -787,6 +850,29 @@ async function tabReg(t, el) {
   $('#add').onclick = () => add();
   rows.oninput = rows.onchange = refresh;
   rows.onclick = e => { if (e.target.classList.contains('x')) { e.target.closest('tr').remove(); refresh(); } };
+  $('#xlTpl').onclick = async e => {
+    const b = e.currentTarget; b.disabled = true;
+    try { await downloadTemplate(t); } catch (err) { $('#xlmsg').innerHTML = `<div class="note" style="margin-top:12px">${esc(err.message)}</div>`; }
+    b.disabled = false;
+  };
+  $('#xlFile').onchange = async e => {
+    const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+    $('#xlmsg').innerHTML = `<p class="muted" style="margin-top:12px">Читаю файл…</p>`;
+    try {
+      const list = await readEntriesXLSX(file);
+      $$('tr', rows).forEach(tr => { if (!readRow(tr).name) tr.remove(); });
+      list.forEach(add);
+      const f = $('#regf'), first = list.find(a => a.club || a.coach);
+      if (first?.club && !f.club.value.trim()) f.club.value = first.club;
+      if (first?.coach && !f.coach.value.trim()) f.coach.value = first.coach;
+      const bad = list.filter(a => !a.birth || !a.gender || !a.weight).length;
+      const noCat = list.filter(a => a.birth && a.gender && a.weight && !findCat(t, { ...a, weight: parseFloat(a.weight) })).length;
+      $('#xlmsg').innerHTML = `<div class="note ok" style="margin-top:12px">Загружено из файла: <b>${list.length}</b> ${plural(list.length, 'спортсмен', 'спортсмена', 'спортсменов')}. Проверьте таблицу ниже и нажмите «Отправить заявку».`
+        + (bad ? `<br>У ${bad} не хватает даты рождения, пола или веса — допишите в таблице.` : '')
+        + (noCat ? `<br>${noCat} без подходящей категории — проверьте возраст и вес.` : '') + `</div>`;
+      rows.closest('.box').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch (err) { $('#xlmsg').innerHTML = `<div class="note" style="margin-top:12px">Файл не прочитан: ${esc(err.message)}</div>`; }
+  };
   $('#pasteT').onclick = () => { $('#pasteBox').hidden = !$('#pasteBox').hidden; };
   $('#pasteGo').onclick = () => {
     const lines = $('#paste').value.split(/\r?\n/).map(l => l.split('\t').map(s => s.trim())).filter(l => l[0]);
